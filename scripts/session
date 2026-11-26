@@ -1,0 +1,123 @@
+#!/bin/bash
+set -euo pipefail
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+size=1440
+demo=0
+while (($#)); do
+    case "$1" in
+        --size) size=${2:?Expected 720 or 1440}; shift 2 ;;
+        --demo) demo=1; shift ;;
+        --help) echo 'Usage: scripts/session [--size 720|1440] [--demo]'; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+case "$size" in 720) scale=1 ;; 1440) scale=2 ;; *) echo 'Size must be 720 or 1440' >&2; exit 2 ;; esac
+for program in niri dbus-run-session dbus-update-activation-environment setsid; do
+    command -v "$program" >/dev/null || { echo "Missing: $program" >&2; exit 1; }
+done
+if ((demo)); then
+    for program in foot kwrite gnome-text-editor; do
+        command -v "$program" >/dev/null || { echo "Demo requires: $program" >&2; exit 1; }
+    done
+fi
+[[ -x "$project_dir/build/field-signal" && -x "$project_dir/build/field-signal-ctl" && -x "$project_dir/build/field-signal-panel" ]] || { echo 'Build the shell, control tool and panel first (scripts/run).' >&2; exit 1; }
+[[ -n ${WAYLAND_DISPLAY:-} && -n ${XDG_RUNTIME_DIR:-} ]] || { echo 'Run from a Wayland desktop.' >&2; exit 1; }
+parent_audio=${PULSE_SERVER:-unix:$XDG_RUNTIME_DIR/pulse/native}
+parent_display=$WAYLAND_DISPLAY
+[[ $parent_display == /* ]] || parent_display="$XDG_RUNTIME_DIR/$parent_display"
+[[ -S $parent_display ]] || { echo 'Parent Wayland socket not found.' >&2; exit 1; }
+umask 077
+run_dir="$project_dir/build/session-$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "$run_dir"
+runtime_dir=$(mktemp -d "$XDG_RUNTIME_DIR/field-signal.XXXXXX")
+printf '%s\n' "$run_dir" > "$project_dir/build/session-latest.path"
+printf '%s\n' "$runtime_dir" > "$run_dir/runtime.path"
+sed "s/@SCALE@/$scale/" "$project_dir/session/niri.kdl.in" > "$run_dir/niri.kdl"
+niri validate -c "$run_dir/niri.kdl" > "$run_dir/validate.log" 2>&1 || { cat "$run_dir/validate.log"; rmdir "$runtime_dir"; exit 1; }
+session_pid=
+cleanup() {
+    trap - EXIT INT TERM
+    if [[ -n $session_pid ]]; then
+        kill -TERM -- "-$session_pid" 2>/dev/null || true
+        wait "$session_pid" 2>/dev/null || true
+    fi
+    for mount in "$runtime_dir/doc" "$runtime_dir/gvfs"; do
+        if mountpoint -q "$mount" && command -v fusermount3 >/dev/null; then
+            fusermount3 -uz -- "$mount" 2>/dev/null || true
+        fi
+    done
+    if ! mountpoint -q "$runtime_dir/doc" && ! mountpoint -q "$runtime_dir/gvfs"; then
+        rm -rf -- "$runtime_dir"
+    fi
+}
+trap cleanup EXIT INT TERM
+(
+    export PULSE_SERVER="$parent_audio"
+    export XDG_RUNTIME_DIR="$runtime_dir" WAYLAND_DISPLAY="$parent_display"
+    data_root=${FIELD_SIGNAL_DATA_ROOT:-$project_dir/build/session-data}
+    export XDG_CONFIG_HOME="$data_root/config" XDG_DATA_HOME="$data_root/data" XDG_CACHE_HOME="$data_root/cache"
+    mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+    export FIELD_SIGNAL_CONTROL="$runtime_dir/control.sock" FIELD_SIGNAL_RUN_DIR="$run_dir" FIELD_SIGNAL_DEMO="$demo"
+    export FIELD_SIGNAL_NESTED=1
+    export FIELD_SIGNAL_PANEL="$project_dir/build/field-signal-panel"
+    export FIELD_SIGNAL_BIN="$project_dir/build/field-signal" FIELD_SIGNAL_CTL="$project_dir/build/field-signal-ctl"
+    export vblank_mode=0
+    export GIO_USE_VFS=local GTK_USE_PORTAL=0 QT_NO_XDG_DESKTOP_PORTAL=1 NO_AT_BRIDGE=1
+    export XDG_CURRENT_DESKTOP=niri XDG_SESSION_TYPE=wayland GDK_BACKEND=wayland QT_QPA_PLATFORM=wayland QT_FORCE_STDERR_LOGGING=1
+    unset NIRI_SOCKET DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK LD_PRELOAD DBUS_SESSION_BUS_ADDRESS
+    # No --session: do not publish this nested display into the host user manager.
+    exec setsid dbus-run-session -- niri -c "$run_dir/niri.kdl" -- "$project_dir/scripts/session-start"
+) > "$run_dir/niri.log" 2>&1 &
+session_pid=$!
+echo "Session logs: $run_dir"
+echo 'F1 Home · F2 Tasks · F3 Settings · Ctrl+Tab next task · Ctrl+Alt+Shift+Esc exit'
+# Adjust only this process's new host window, not compositor rules or other windows.
+if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v jq >/dev/null && command -v hyprctl >/dev/null; then
+    for ((attempt=0; attempt<80; attempt++)); do
+        socket=$(cat "$run_dir/niri.socket" 2>/dev/null || true)
+        if [[ -n $socket ]]; then
+            niri_pid=${socket%.sock}; niri_pid=${niri_pid##*.}
+            address=$(hyprctl clients -j | jq -r --argjson pid "$niri_pid" '.[] | select(.pid == $pid and .class == "niri" and .mapped) | .address' | head -1)
+            if [[ -n $address ]]; then
+                if [[ $address =~ ^0x[0-9a-fA-F]+$ ]]; then
+                    hyprctl dispatch "hl.dsp.window.set_prop({prop='no_anim',value='1',window='address:$address'})" >> "$run_dir/host-window.log" 2>&1 || true
+                    floating=$(hyprctl clients -j | jq -r --arg addr "$address" '.[] | select(.address == $addr) | .floating')
+                    if [[ $floating == false ]]; then
+                        hyprctl dispatch "hl.dsp.window.float({window='address:$address'})" >> "$run_dir/host-window.log" 2>&1 ||
+                            hyprctl dispatch setfloating "address:$address" >> "$run_dir/host-window.log" 2>&1 || true
+                    fi
+                    # Floating can leave a fractional origin. Snap this window to
+                    # integer coordinates before sizing to avoid a 1441px buffer.
+                    position=$(hyprctl clients -j | jq -r --arg addr "$address" '.[] | select(.address == $addr) | .at | "\(.[0] | floor) \(.[1] | floor)"')
+                    read -r pos_x pos_y <<< "$position"
+                    if [[ ${pos_x:-} =~ ^-?[0-9]+$ && ${pos_y:-} =~ ^-?[0-9]+$ ]]; then
+                        hyprctl dispatch "hl.dsp.window.move({x=$pos_x,y=$pos_y,window='address:$address'})" >> "$run_dir/host-window.log" 2>&1 ||
+                            hyprctl dispatch movewindowpixel "exact $pos_x $pos_y,address:$address" >> "$run_dir/host-window.log" 2>&1 || true
+                    fi
+                    hyprctl dispatch "hl.dsp.window.resize({x=$size,y=$size,window='address:$address'})" >> "$run_dir/host-window.log" 2>&1 ||
+                        hyprctl dispatch resizewindowpixel "exact $size $size,address:$address" >> "$run_dir/host-window.log" 2>&1 || true
+                    # Resize can re-center at half pixels. Snap AFTER resizing;
+                    # changing the requested size instead oscillates by two pixels.
+                    for ((align=0; align<4; align++)); do
+                        sleep .2
+                        position=$(hyprctl clients -j | jq -r --arg addr "$address" '.[] | select(.address == $addr) | .at | "\(.[0] | floor) \(.[1] | floor)"')
+                        read -r pos_x pos_y <<< "$position"
+                        if [[ ${pos_x:-} =~ ^-?[0-9]+$ && ${pos_y:-} =~ ^-?[0-9]+$ ]]; then
+                            hyprctl dispatch "hl.dsp.window.move({x=$pos_x,y=$pos_y,window='address:$address'})" >> "$run_dir/host-window.log" 2>&1 ||
+                                hyprctl dispatch movewindowpixel "exact $pos_x $pos_y,address:$address" >> "$run_dir/host-window.log" 2>&1 || true
+                        fi
+                        sleep .1
+                        mode=$(NIRI_SOCKET="$socket" timeout 2 niri msg -j outputs 2>/dev/null | jq -r '.winit | .modes[.current_mode] | "\(.width) \(.height)"' || true)
+                        read -r actual_w actual_h <<< "$mode"
+                        printf 'Output %sx%s; requested %sx%s\n' "${actual_w:-?}" "${actual_h:-?}" "$size" "$size" >> "$run_dir/host-window.log"
+                        [[ ${actual_w:-} == "$size" && ${actual_h:-} == "$size" ]] && break
+                    done
+                fi
+                break
+            fi
+        fi
+        kill -0 "$session_pid" 2>/dev/null || break
+        sleep .1
+    done
+fi
+wait "$session_pid"

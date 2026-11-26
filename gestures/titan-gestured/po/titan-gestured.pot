@@ -1,0 +1,43 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the titan-gestured package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: titan-gestured\n"
+"Report-Msgid-Bugs-To: https://github.com/\n"
+"POT-Creation-Date: 2026-10-28 22:34+0300\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=CHARSET\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: titan_gestured/daemon.py:1705
+#, python-brace-format
+msgid "Test bench: {command} skipped"
+msgstr ""
+
+#: titan_gestured/daemon.py:1716
+msgid "No permission to power off: add the doas rule from titan-session"
+msgstr ""
+
+#: titan_gestured/daemon.py:1727
+msgid "Sound on"
+msgstr ""
+
+#: titan_gestured/daemon.py:1727
+msgid "Vibrate"
+msgstr ""
+
+#: titan_gestured/daemon.py:1727
+msgid "Silent"
+msgstr ""
+
+#: titan_gestured/daemon.py:1734
+msgid "Volume"
+msgstr ""

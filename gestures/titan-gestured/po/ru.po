@@ -1,0 +1,46 @@
+# Russian translations for titan-gestured package.
+# Copyright (C) 2026 THE titan-gestured'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the titan-gestured package.
+# Automatically generated, 2026.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: titan-gestured\n"
+"Report-Msgid-Bugs-To: https://github.com/\n"
+"POT-Creation-Date: 2026-10-28 22:34+0300\n"
+"PO-Revision-Date: 2026-10-28 18:46+0300\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: ru\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+#: titan_gestured/daemon.py:1705
+#, python-brace-format
+msgid "Test bench: {command} skipped"
+msgstr "Стенд: {command} не выполняется"
+
+#: titan_gestured/daemon.py:1716
+msgid "No permission to power off: add the doas rule from titan-session"
+msgstr "Нет прав на выключение: добавьте правило doas из titan-session"
+
+#: titan_gestured/daemon.py:1727
+msgid "Sound on"
+msgstr "Звук включён"
+
+#: titan_gestured/daemon.py:1727
+msgid "Vibrate"
+msgstr "Вибрация"
+
+#: titan_gestured/daemon.py:1727
+msgid "Silent"
+msgstr "Без звука"
+
+#: titan_gestured/daemon.py:1734
+msgid "Volume"
+msgstr "Громкость"
+
+msgid "Screenshot saved"
+msgstr "Снимок экрана сохранён"

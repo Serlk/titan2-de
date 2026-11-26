@@ -1,0 +1,6 @@
+Test bench: {command} skipped	Стенд: {command} не выполняется
+No permission to power off: add the doas rule from titan-session	Нет прав на выключение: добавьте правило doas из titan-session
+Sound on	Звук включён
+Vibrate	Вибрация
+Silent	Без звука
+Volume	Громкость

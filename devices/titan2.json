@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "id": "titan2",
+  "name": "Unihertz Titan 2",
+  "match": ["titan 2", "titan2", "unihertz titan"],
+  "display": {"square": true, "scale": 2},
+  "keyboard": {"physical": true, "engine": "titan-keyboard", "pinLetters": true, "touchSurface": true},
+  "keys": {"back": "◁", "home": "□", "power": true, "volume": true, "deck": true},
+  "gestures": {"edges": true, "keyboardSurface": true}
+}

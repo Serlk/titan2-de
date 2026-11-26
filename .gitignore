@@ -1,0 +1,7 @@
+/build/
+/.cache/
+*.user
+__pycache__/
+*.pyc
+# design explorations (generated concept art, prompts, third-party reference frames): kept out
+/design/

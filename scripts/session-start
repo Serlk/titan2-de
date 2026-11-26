@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+# niri invokes this after exporting its OWN display/socket into the child environment.
+printf '%s\n' "$NIRI_SOCKET" > "$FIELD_SIGNAL_RUN_DIR/niri.socket"
+printf '%s\n' "$WAYLAND_DISPLAY" > "$FIELD_SIGNAL_RUN_DIR/wayland.display"
+printf '%s\n' "$DBUS_SESSION_BUS_ADDRESS" > "$FIELD_SIGNAL_RUN_DIR/dbus.address"
+# Update only the private bus created by dbus-run-session. Never import into systemd.
+dbus-update-activation-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_CURRENT_DESKTOP GDK_BACKEND QT_QPA_PLATFORM
+"$FIELD_SIGNAL_BIN" --compositor niri --logical-size 720 > "$FIELD_SIGNAL_RUN_DIR/shell.log" 2>&1 &
+app_pid=$!
+"$(dirname -- "$0")/panel-supervise" > "$FIELD_SIGNAL_RUN_DIR/panel.log" 2>&1 &
+panel_pid=$!
+trap 'kill "$panel_pid" 2>/dev/null || true; wait "$panel_pid" 2>/dev/null || true' EXIT
+printf '%s\n' "$app_pid" > "$FIELD_SIGNAL_RUN_DIR/shell.pid"
+# Readiness, not a repeating runtime poll. Background demo launch leaves the shell usable.
+if [ "${FIELD_SIGNAL_DEMO:-0}" = 1 ]; then
+    (
+        count=0
+        until "$FIELD_SIGNAL_CTL" status >/dev/null 2>&1; do
+            count=$((count + 1)); [ "$count" -lt 50 ] || exit 1
+            sleep .1
+        done
+        foot --title 'Field Signal terminal' > "$FIELD_SIGNAL_RUN_DIR/foot.log" 2>&1 &
+        kwrite > "$FIELD_SIGNAL_RUN_DIR/kwrite.log" 2>&1 &
+        gnome-text-editor --standalone > "$FIELD_SIGNAL_RUN_DIR/editor.log" 2>&1 &
+    ) &
+fi
+result=0
+wait "$app_pid" || result=$?
+niri msg action quit --skip-confirmation >/dev/null 2>&1 || true
+exit "$result"

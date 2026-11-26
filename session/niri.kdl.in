@@ -1,0 +1,27 @@
+// Dedicated nested development session; never installed into the host's config.
+output "winit" { scale @SCALE@; }
+input { keyboard { xkb { layout "us,ru"; options "grp:alt_shift_toggle"; }; }; }
+hotkey-overlay { skip-at-startup; }
+prefer-no-csd
+layout {
+    gaps 0
+    default-column-width { proportion 1.0; }
+    focus-ring { off; }
+    border { off; }
+}
+window-rule { open-maximized true; }
+binds {
+    F1 repeat=false { spawn-sh r#"exec "$FIELD_SIGNAL_CTL" home"#; }
+    F2 repeat=false { spawn-sh r#"exec "$FIELD_SIGNAL_CTL" tasks"#; }
+    F3 repeat=false { spawn-sh r#"exec "$FIELD_SIGNAL_CTL" settings"#; }
+    Ctrl+Shift+P repeat=false { spawn-sh r#"exec "$FIELD_SIGNAL_CTL" favorites"#; }
+    Ctrl+Tab repeat=false { spawn-sh r#"exec "$FIELD_SIGNAL_CTL" next"#; }
+    Ctrl+Shift+Tab repeat=false { spawn-sh r#"exec "$FIELD_SIGNAL_CTL" previous"#; }
+    Ctrl+1 repeat=false { spawn-sh r#"exec "$FIELD_SIGNAL_CTL" favorite 1"#; }
+    Ctrl+2 repeat=false { spawn-sh r#"exec "$FIELD_SIGNAL_CTL" favorite 2"#; }
+    Ctrl+3 repeat=false { spawn-sh r#"exec "$FIELD_SIGNAL_CTL" favorite 3"#; }
+    Ctrl+4 repeat=false { spawn-sh r#"exec "$FIELD_SIGNAL_CTL" favorite 4"#; }
+    Ctrl+5 repeat=false { spawn-sh r#"exec "$FIELD_SIGNAL_CTL" favorite 5"#; }
+    Ctrl+6 repeat=false { spawn-sh r#"exec "$FIELD_SIGNAL_CTL" favorite 6"#; }
+    Ctrl+Alt+Shift+Escape { quit; }
+}

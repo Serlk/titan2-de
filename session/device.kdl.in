@@ -1,0 +1,26 @@
+// Field / Signal on the phone. Included at the end of the user's ~/.config/niri/config.kdl
+// by field-signal-switch, in place of another shell's include; overrides only what this
+// shell needs. Generated at build time for prefix @PREFIX@.
+output "DSI-1" { scale 2; }     // 1440 × 1440 panel → the shell's 720 design grid
+hotkey-overlay { skip-at-startup; }
+prefer-no-csd
+layout {
+    gaps 0
+    default-column-width { proportion 1.0; }
+    focus-ring { off; }
+    border { off; }
+}
+window-rule { open-maximized true; }
+spawn-sh-at-startup "exec @PREFIX@/libexec/field-signal/device-session"
+input { disable-power-key-handling; }   // the power key locks the shell instead (bind below)
+binds {
+    // Titan 2 ◁ and □ (KEY_BACK, KEY_APPSELECT), passed on by the keyboard engine
+    XF86Back repeat=false { spawn-sh r#"FIELD_SIGNAL_CONTROL="$XDG_RUNTIME_DIR/field-signal/control.sock" exec @PREFIX@/bin/field-signal-ctl back"#; }
+    // Power: press — lock and switch the screen off (any key or touch switches it on);
+    // hold — the power menu. If the shell is down, still lock and blank.
+    XF86PowerOff repeat=false allow-when-locked=true { spawn-sh r#"export FIELD_SIGNAL_CONTROL="$XDG_RUNTIME_DIR/field-signal/control.sock"; @PREFIX@/bin/field-signal-ctl power || { @PREFIX@/bin/field-signal-lock --daemonize; niri msg action power-off-monitors; }"#; }
+    // Volume keys: the default output ±5 % with the shell's readout; plain wpctl if it is down
+    XF86AudioRaiseVolume allow-when-locked=true { spawn-sh r#"FIELD_SIGNAL_CONTROL="$XDG_RUNTIME_DIR/field-signal/control.sock" @PREFIX@/bin/field-signal-ctl volume up || wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"#; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn-sh r#"FIELD_SIGNAL_CONTROL="$XDG_RUNTIME_DIR/field-signal/control.sock" @PREFIX@/bin/field-signal-ctl volume down || wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"#; }
+    XF86AppSelect repeat=false { spawn-sh r#"FIELD_SIGNAL_CONTROL="$XDG_RUNTIME_DIR/field-signal/control.sock" exec @PREFIX@/bin/field-signal-ctl home"#; }
+}

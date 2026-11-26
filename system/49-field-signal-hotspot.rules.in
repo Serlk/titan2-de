@@ -1,0 +1,15 @@
+// Field / Signal: the phone session's user may run the Wi-Fi hotspot (Settings → Hotspot, the
+// shade's tile) without a password prompt each time. NetworkManager's defaults on the phone:
+// wifi.share.protected / wifi.share.open "no" (refused outright), network-control "auth".
+// The hotspot's profile belongs to the user (connection.permissions), so settings.modify.own
+// suffices for it and settings.modify.system is not granted. The niri session is not a logind
+// session, so the user is named (as T2_NIRI_USER), as in 49-titan-modem-control.rules.
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "@USER@")
+        return polkit.Result.NOT_HANDLED;
+    if (action.id === "org.freedesktop.NetworkManager.wifi.share.protected" ||
+        action.id === "org.freedesktop.NetworkManager.wifi.share.open" ||
+        action.id === "org.freedesktop.NetworkManager.network-control" ||
+        action.id === "org.freedesktop.NetworkManager.settings.modify.own")
+        return polkit.Result.YES;
+});

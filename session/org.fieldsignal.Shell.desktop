@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Field / Signal
+Comment=The shell of this session
+Exec=field-signal
+Icon=preferences-desktop
+NoDisplay=true
+X-Field-Signal-Shell=true

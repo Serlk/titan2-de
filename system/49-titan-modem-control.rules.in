@@ -1,0 +1,7 @@
+// Titan 2: the phone session's user may use titan-modem-control (SIM power, network mode,
+// signal details, PIN — not ModemManager's whole Device.Control). The niri session is not a
+// logind session, so the user is named (as T2_NIRI_USER), as in 49-titan-phone.rules.
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.titan.modemcontrol.manage" && subject.user === "@USER@")
+        return polkit.Result.YES;
+});

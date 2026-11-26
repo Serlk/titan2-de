@@ -1,0 +1,5 @@
+# Field / Signal: let the session user (group wheel) set the battery's charge limit from
+# Settings → Battery & power (charge_control_end_threshold, standard power_supply attribute).
+# Install: doas cp 70-field-signal-battery.rules /etc/udev/rules.d/ && doas udevadm trigger -s power_supply
+ACTION=="add|change", SUBSYSTEM=="power_supply", ATTR{type}=="Battery", TEST=="charge_control_end_threshold", \
+  RUN+="/bin/chgrp wheel /sys%p/charge_control_end_threshold", RUN+="/bin/chmod g+w /sys%p/charge_control_end_threshold"

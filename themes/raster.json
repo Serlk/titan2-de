@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "raster",
+  "name": "Raster",
+  "palettes": {},
+  "description": "Dotted lines, monospace, brackets",
+  "selection": "fill"
+}

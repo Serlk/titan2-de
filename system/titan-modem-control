@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""titan-modem-control: the few modem settings the phone's user may change, and nothing more.
+
+ModemManager puts SIM power, network modes, signal polling and PIN entry under one broad polkit
+action, org.freedesktop.ModemManager1.Device.Control, which also covers Reset, FactoryReset,
+ChangePin/EnablePin and bearers. The Titan 2 policy (49-titan-phone.rules) keeps that action
+closed to the session user. This root service, on the system bus as org.titan.ModemControl,
+offers only:
+
+    SetSimPower(u slot, b on)                      Modem.SetPowerState(ON | LOW)
+    SetModes(u slot, u allowed, u preferred)       Modem.SetCurrentModes, only a SupportedModes pair
+    SignalWatch(u slot, b on)                      Modem.Signal.Setup(10 | 0), released with the caller
+    SendPin(u slot, s pin)                         Sim.SendPin, only while sim-pin is required
+    SendPuk(u slot, s puk, s pin)                  Sim.SendPuk, only while sim-puk is required
+
+A SIM is its modem's Modem.Device (mtk-ccci = 1, mtk-ccci-sim2 = 2), as in the shell. PIN/PUK
+entry never spends the last attempt (that stays with root's mmcli) and waits 3 s between tries,
+so no program can walk a card into PUK or a PUK into a dead card. Each call is authorized with
+polkit for the caller (action org.titan.modemcontrol.manage).
+
+Development: TITAN_MM_BUS=session puts both ModemManager (the stub) and this service on the
+session bus; there, and only there, TITAN_MODEM_CONTROL_NOAUTH=1 skips polkit.
+"""
+
+import os
+import re
+import sys
+import time
+
+from gi.repository import Gio, GLib
+
+MM = "org.freedesktop.ModemManager1"
+MM_ROOT = "/org/freedesktop/ModemManager1"
+I_MODEM = MM + ".Modem"
+I_SIGNAL = I_MODEM + ".Signal"
+I_SIM = MM + ".Sim"
+NAME = "org.titan.ModemControl"
+PATH = "/org/titan/ModemControl"
+IFACE = "org.titan.ModemControl1"
+ACTION = "org.titan.modemcontrol.manage"
+DEVICES = {"mtk-ccci": 1, "mtk-ccci-sim2": 2}
+POWER_LOW, POWER_ON = 2, 3
+LOCK_SIM_PIN, LOCK_SIM_PUK = 2, 4
+PIN_PAUSE_S = 3
+
+XML = f"""
+<node>
+  <interface name="{IFACE}">
+    <method name="SetSimPower"><arg type="u" direction="in"/><arg type="b" direction="in"/></method>
+    <method name="SetModes"><arg type="u" direction="in"/><arg type="u" direction="in"/><arg type="u" direction="in"/></method>
+    <method name="SignalWatch"><arg type="u" direction="in"/><arg type="b" direction="in"/></method>
+    <method name="SendPin"><arg type="u" direction="in"/><arg type="s" direction="in"/></method>
+    <method name="SendPuk"><arg type="u" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/></method>
+  </interface>
+</node>
+"""
+
+
+class Refused(Exception):
+    """A request this service will not pass on (the name is the D-Bus error)."""
+
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.name = f"{NAME}.Error.{kind}"
+
+
+SESSION = os.environ.get("TITAN_MM_BUS") == "session"
+NOAUTH = SESSION and os.environ.get("TITAN_MODEM_CONTROL_NOAUTH") == "1"
+
+
+class Service:
+    def __init__(self, bus):
+        self.bus = bus
+        self.watchers = {}         # (slot, modem path) → set of caller names watching the signal
+        self.last_pin = {}         # slot → time of the last PIN/PUK attempt
+        info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+        bus.register_object(PATH, info, self.call, None, None)
+        bus.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+                             "/org/freedesktop/DBus", None, Gio.DBusSignalFlags.NONE, self.owner_changed)
+
+    # ------------------------------------------------------------- ModemManager
+
+    def mm(self, path, iface, method, args=None, sig=None):
+        return self.bus.call_sync(MM, path, iface, method, args, GLib.VariantType(sig) if sig else None,
+                                  Gio.DBusCallFlags.NONE, 30000, None)
+
+    def modem(self, slot):
+        """(path, Modem properties) of the SIM's modem, by Modem.Device only."""
+        if slot not in (1, 2):
+            raise Refused("Invalid", f"no SIM slot {slot}")
+        objects = self.mm(MM_ROOT, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects").unpack()[0]
+        for path, ifaces in objects.items():
+            props = ifaces.get(I_MODEM)
+            if props and DEVICES.get(props.get("Device")) == slot:
+                return path, props
+        raise Refused("NoModem", f"no modem for SIM {slot}")
+
+    # ------------------------------------------------------------- polkit
+
+    def authorize(self, sender):
+        if NOAUTH:
+            return
+        subject = ("system-bus-name", {"name": GLib.Variant("s", sender)})
+        result = self.bus.call_sync(
+            "org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority",
+            "org.freedesktop.PolicyKit1.Authority", "CheckAuthorization",
+            GLib.Variant("((sa{sv})sa{ss}us)", (subject, ACTION, {}, 0, "")),
+            GLib.VariantType("((bba{ss}))"), Gio.DBusCallFlags.NONE, 30000, None).unpack()[0]
+        if not result[0]:
+            raise Refused("NotAuthorized", f"not authorized for {ACTION}")
+
+    # ------------------------------------------------------------- methods
+
+    def SetSimPower(self, sender, slot, on):
+        path, _ = self.modem(slot)
+        self.mm(path, I_MODEM, "SetPowerState", GLib.Variant("(u)", (POWER_ON if on else POWER_LOW,)))
+
+    def SetModes(self, sender, slot, allowed, preferred):
+        path, props = self.modem(slot)
+        if (allowed, preferred) not in [tuple(m) for m in props.get("SupportedModes", [])]:
+            raise Refused("Invalid", "modes not supported by this modem")
+        self.mm(path, I_MODEM, "SetCurrentModes", GLib.Variant("((uu))", ((allowed, preferred),)))
+
+    def SignalWatch(self, sender, slot, on):
+        path, _ = self.modem(slot)
+        key = (slot, path)
+        callers = self.watchers.setdefault(key, set())
+        before = bool(callers)
+        (callers.add if on else callers.discard)(sender)
+        if before != bool(callers):
+            self.mm(path, I_SIGNAL, "Setup", GLib.Variant("(u)", (10 if callers else 0,)))
+
+    def _unlock(self, slot, lock):
+        path, props = self.modem(slot)
+        if props.get("UnlockRequired") != lock:
+            raise Refused("Invalid", "the SIM does not ask for this code")
+        left = props.get("UnlockRetries", {}).get(lock)
+        if left is not None and left <= 1:
+            raise Refused("LastAttempt", "one attempt left: enter it as root (mmcli)")
+        now = time.monotonic()
+        if now - self.last_pin.get(slot, -PIN_PAUSE_S) < PIN_PAUSE_S:
+            raise Refused("TooFast", "wait a few seconds before the next attempt")
+        self.last_pin[slot] = now
+        sim = props.get("Sim")
+        if not sim or sim == "/":
+            raise Refused("NoModem", "no SIM")
+        return sim
+
+    def SendPin(self, sender, slot, pin):
+        if not re.fullmatch(r"[0-9]{4,8}", pin):
+            raise Refused("Invalid", "a PIN is 4–8 digits")
+        self.mm(self._unlock(slot, LOCK_SIM_PIN), I_SIM, "SendPin", GLib.Variant("(s)", (pin,)))
+
+    def SendPuk(self, sender, slot, puk, pin):
+        if not re.fullmatch(r"[0-9]{8}", puk) or not re.fullmatch(r"[0-9]{4,8}", pin):
+            raise Refused("Invalid", "a PUK is 8 digits, a PIN 4–8")
+        self.mm(self._unlock(slot, LOCK_SIM_PUK), I_SIM, "SendPuk", GLib.Variant("(ss)", (puk, pin)))
+
+    # ------------------------------------------------------------- D-Bus
+
+    def call(self, conn, sender, path, iface, method, params, invocation):
+        try:
+            self.authorize(sender)
+            getattr(self, method)(sender, *params.unpack())
+        except Refused as e:
+            invocation.return_dbus_error(e.name, str(e))
+            return
+        except GLib.Error as e:
+            # ModemManager's own error, as it gave it
+            name = Gio.DBusError.get_remote_error(e) or f"{NAME}.Error.Failed"
+            invocation.return_dbus_error(name, Gio.DBusError.strip_remote_error(e) or e.message)
+            return
+        except Exception as e:   # the service stays up
+            invocation.return_dbus_error(f"{NAME}.Error.Failed", str(e))
+            return
+        print(f"{method}{tuple(a if not isinstance(a, str) else '…' for a in params.unpack())} by {sender}",
+              flush=True)
+        invocation.return_value(None)
+
+    def owner_changed(self, conn, sender, path, iface, signal, params):
+        name, old, new = params.unpack()
+        if new or not name.startswith(":"):
+            return
+        # a watcher that left: its signal polling goes with it
+        for (slot, modem), callers in list(self.watchers.items()):
+            if name in callers:
+                callers.discard(name)
+                if not callers:
+                    try:
+                        self.mm(modem, I_SIGNAL, "Setup", GLib.Variant("(u)", (0,)))
+                    except GLib.Error:
+                        pass
+
+
+def main():
+    if os.geteuid() != 0 and not SESSION:
+        print("titan-modem-control runs as root (the system service)", file=sys.stderr)
+        return 1
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION if SESSION else Gio.BusType.SYSTEM, None)
+    loop = GLib.MainLoop()
+    service = Service(bus)   # the object first, then the name: no call finds the name without it
+
+    def acquired(conn, name):
+        print(f"{NAME} ready" + (" (no polkit: development bus)" if NOAUTH else ""), flush=True)
+
+    Gio.bus_own_name_on_connection(bus, NAME, Gio.BusNameOwnerFlags.NONE, acquired,
+                                   lambda *a: (print(f"cannot own {NAME}", file=sys.stderr), loop.quit()))
+    loop.run()
+    del service
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "looks": [
+    {
+      "id": "everyday",
+      "name": {"en": "Everyday", "ru": "Повседневный"},
+      "hint": {"en": "Calm graphite, plain words, no texture", "ru": "Спокойный графит, обычные слова, без текстуры"},
+      "style": "studio", "palette": "graphite", "intensity": "calm",
+      "texture": false, "motion": true, "vocabulary": "plain",
+      "heading": {"case": "asis", "decor": "none", "spacing": 0.3}
+    },
+    {
+      "id": "sun",
+      "name": {"en": "Sunlight", "ru": "Солнце"},
+      "hint": {"en": "Light paper, maximum contrast outdoors", "ru": "Светлая бумага, максимум контраста на улице"},
+      "style": "paper", "palette": "paper", "intensity": "calm",
+      "texture": false, "motion": true, "vocabulary": "plain",
+      "heading": {"case": "upper", "decor": "none", "spacing": 1.2}
+    },
+    {
+      "id": "night",
+      "name": {"en": "Night", "ru": "Ночь"},
+      "hint": {"en": "Dim red on black, quiet, do not disturb", "ru": "Тусклый красный на чёрном, тишина, не беспокоить"},
+      "style": "studio", "palette": "graphite", "intensity": "nightops",
+      "texture": false, "motion": true, "vocabulary": "plain",
+      "heading": {"case": "asis", "decor": "none", "spacing": 0.3}
+    },
+    {
+      "id": "terminal",
+      "name": {"en": "Terminal", "ru": "Терминал"},
+      "hint": {"en": "Amber hardline deck, the field vocabulary", "ru": "Янтарная дека, полевой словарь"},
+      "style": "hardline", "palette": "amber", "intensity": "standard",
+      "texture": true, "motion": true, "vocabulary": "field",
+      "heading": {"case": "upper", "decor": "none", "spacing": 0.6}
+    },
+    {
+      "id": "field",
+      "name": {"en": "Field", "ru": "Поле"},
+      "hint": {"en": "The original phosphor deck", "ru": "Исходная фосфорная дека"},
+      "style": "hardline", "palette": "phosphor", "intensity": "standard",
+      "texture": true, "motion": true, "vocabulary": "field",
+      "heading": {"case": "upper", "decor": "auto", "spacing": 0.6}
+    },
+    {
+      "id": "overdrive",
+      "name": {"en": "Overdrive", "ru": "Овердрайв"},
+      "hint": {"en": "Every effect at full power, for the show", "ru": "Все эффекты на максимум — для показа"},
+      "style": "raster", "palette": "phosphor", "intensity": "overdrive",
+      "texture": true, "motion": true, "vocabulary": "field",
+      "heading": {"case": "upper", "decor": "brackets", "spacing": 1.0}
+    },
+    {
+      "id": "clear",
+      "name": {"en": "Large & clear", "ru": "Крупно и чётко"},
+      "hint": {"en": "Large text, high contrast, no motion", "ru": "Крупный текст, высокий контраст, без анимации"},
+      "style": "studio", "palette": "contrast", "intensity": "calm",
+      "texture": false, "motion": false, "textScale": 1.5, "vocabulary": "plain",
+      "heading": {"case": "asis", "decor": "none", "spacing": 0.2}
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "id": "generic",
+  "name": "",
+  "match": [],
+  "display": {"square": false},
+  "keyboard": {"physical": false, "pinLetters": false, "touchSurface": false},
+  "keys": {"back": "", "home": "", "power": true, "volume": true, "deck": false},
+  "gestures": {"edges": true, "keyboardSurface": false}
+}

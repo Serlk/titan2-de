@@ -1,0 +1,50 @@
+#!/bin/sh
+# Choose the shell of the phone's niri session: Field / Signal or the shell that was there.
+#   field-signal-switch field-signal|previous|status [--no-restart]
+# The other shell's include line in ~/.config/niri/config.kdl is commented out (marked, so
+# that `previous` restores it exactly), ours is appended; then the session is restarted
+# (rc-service t2-niri, through doas when not root). A copy of the original config is kept
+# as config.kdl.before-field-signal.
+set -eu
+bindir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+prefix=$(dirname -- "$bindir")
+ours="include \"$prefix/share/field-signal/device.kdl\""
+mark='// field-signal-switch: '
+# the session's user: as t2-niri decides it (/etc/conf.d/t2-niri, else the init script's default)
+user=${FIELD_SIGNAL_USER:-${DOAS_USER:-${SUDO_USER:-$(id -un)}}}
+if [ "$user" = root ]; then
+    user=$( . /etc/conf.d/t2-niri 2>/dev/null; echo "${T2_NIRI_USER:-}")
+    [ -n "$user" ] || user=$(sed -n 's/^: ${T2_NIRI_USER:=\(.*\)}$/\1/p' /etc/init.d/t2-niri 2>/dev/null)
+fi
+[ -n "$user" ] || { echo 'Cannot tell the session user; set FIELD_SIGNAL_USER.' >&2; exit 1; }
+home=$(getent passwd "$user" | cut -d: -f6)
+config=${FIELD_SIGNAL_NIRI_CONFIG:-$home/.config/niri/config.kdl}
+[ -f "$config" ] || { echo "No niri config: $config" >&2; exit 1; }
+
+mode=${1:-status}
+restart=1
+[ "${2:-}" = --no-restart ] && restart=0
+active() { grep -qxF "$ours" "$config"; }
+case "$mode" in
+    status) active && echo field-signal || echo previous; exit 0 ;;
+    field-signal)
+        active && { echo 'Field / Signal is already selected.'; exit 0; }
+        [ -f "$config.before-field-signal" ] || cp -p "$config" "$config.before-field-signal"
+        tmp=$(mktemp "$config.XXXXXX")
+        # another shell's session include (a line "include …" that spawns a shell, e.g. titan.kdl)
+        sed "s|^include \"[^\"]*/titan-session/titan.kdl\"|$mark&|" "$config" > "$tmp"
+        printf '%s\n' "$ours" >> "$tmp" ;;
+    previous)
+        active || { echo 'Field / Signal is not selected.'; exit 0; }
+        tmp=$(mktemp "$config.XXXXXX")
+        grep -vxF "$ours" "$config" | sed "s|^$mark||" > "$tmp" ;;
+    *) echo 'Usage: field-signal-switch field-signal|previous|status [--no-restart]' >&2; exit 2 ;;
+esac
+chown "$user": "$tmp" 2>/dev/null || :
+chmod --reference="$config" "$tmp" 2>/dev/null || chmod 0644 "$tmp"
+mv "$tmp" "$config"
+echo "niri config: $mode"
+[ "$restart" = 1 ] || exit 0
+if [ "$(id -u)" = 0 ]; then rc-service t2-niri restart
+else doas rc-service t2-niri restart
+fi

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "id": "paper",
+  "name": "Paper",
+  "selection": "tint",
+  "description": "Hairlines and rules, like a printed page",
+  "palettes": {}
+}

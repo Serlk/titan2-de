@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+: "${FIELD_SIGNAL_PANEL:?Panel executable required}"
+: "${FIELD_SIGNAL_RUN_DIR:?Session log directory required}"
+
+child=
+stop() {
+    trap - EXIT INT TERM
+    if [ -n "$child" ]; then
+        kill "$child" 2>/dev/null || true
+        wait "$child" 2>/dev/null || true
+    fi
+    rm -f "$FIELD_SIGNAL_RUN_DIR/panel.pid"
+    exit 0
+}
+trap stop EXIT INT TERM
+
+while :; do
+    "$FIELD_SIGNAL_PANEL" &
+    child=$!
+    printf '%s\n' "$child" > "$FIELD_SIGNAL_RUN_DIR/panel.pid"
+    result=0
+    wait "$child" || result=$?
+    child=
+    rm -f "$FIELD_SIGNAL_RUN_DIR/panel.pid"
+    printf 'Panel exited (%s); restarting in 2 seconds.\n' "$result" >&2
+    # A background delay lets termination interrupt it immediately.
+    sleep 2 &
+    child=$!
+    wait "$child" || true
+    child=
+done

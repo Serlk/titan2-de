@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+# titan-modem-control: SIM power, network modes, signal details and PIN for the phone's user
+description="Titan 2 modem settings for the session user"
+command="@LIBEXEC@/titan-modem-control"
+command_background=true
+pidfile="/run/titan-modem-control.pid"
+output_log="/var/log/titan-modem-control.log"
+error_log="/var/log/titan-modem-control.log"
+
+depend() {
+	need dbus
+	after modemmanager
+}

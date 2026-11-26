@@ -1,0 +1,96 @@
+#!/bin/sh
+# Field / Signal session services on the phone, started by niri (device.kdl):
+# the shell, its panel and the Titan 2 keyboard engine, each restarted if it exits.
+# The development counterpart is session-start; this one never quits niri, because
+# nothing would bring the screen back.
+set -u
+libexec=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+prefix=$(dirname -- "$(dirname -- "$libexec")")
+run="$XDG_RUNTIME_DIR/field-signal"
+mkdir -p "$run" && chmod 0700 "$run"
+export FIELD_SIGNAL_SESSION=device FIELD_SIGNAL_RUN_DIR="$run" FIELD_SIGNAL_CONTROL="$run/control.sock"
+export FIELD_SIGNAL_BIN="$prefix/bin/field-signal" FIELD_SIGNAL_CTL="$prefix/bin/field-signal-ctl"
+export FIELD_SIGNAL_PANEL="$prefix/bin/field-signal-panel"
+# FieldSignal first: xdg-desktop-portal reads fieldsignal-portals.conf (our share/ is searched),
+# then niri's; applications see a desktop of their own with niri underneath
+export XDG_CURRENT_DESKTOP=FieldSignal:niri QT_QPA_PLATFORM=wayland GDK_BACKEND=wayland
+export XDG_DATA_DIRS="$prefix/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+[ -n "${XDG_DATA_DIRS##*/usr/share*}" ] && export XDG_DATA_DIRS="$XDG_DATA_DIRS:/usr/local/share:/usr/share"
+
+# The keyboard engine is its own component: a source tree next to the shell
+# (FIELD_SIGNAL_KEYBOARD, default PREFIX/lib/titan-keyboard) or the titan-keyboard package.
+keyboard=${FIELD_SIGNAL_KEYBOARD:-$prefix/lib/titan-keyboard}
+if [ -d "$keyboard/titan_keyboard" ]; then
+    export TITAN_KEYBOARD_DATA="$keyboard/data"
+    set -- env PYTHONPATH="$keyboard" LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so python3 -m titan_keyboard.daemon
+elif command -v titan-keyboard >/dev/null 2>&1; then
+    set -- titan-keyboard
+else
+    set --
+fi
+
+# NAME CMD...: run, restart after an exit with a growing pause (1…30 s), log to $run/NAME.log
+supervise() (
+    name=$1; shift
+    pause=1
+    while :; do
+        started=$(date +%s)
+        "$@" >> "$run/$name.log" 2>&1
+        status=$?
+        printf '%s: exited (%s), restarting in %s s\n' "$(date '+%F %T')" "$status" "$pause" >> "$run/$name.log"
+        # a service that ran for a while gets a fresh start; a crash loop backs off
+        [ $(( $(date +%s) - started )) -gt 60 ] && pause=1
+        sleep "$pause"
+        pause=$(( pause < 30 ? pause * 2 : 30 ))
+    done
+)
+
+dbus-update-activation-environment XDG_CURRENT_DESKTOP XDG_DATA_DIRS QT_QPA_PLATFORM GDK_BACKEND WAYLAND_DISPLAY 2>/dev/null || :
+
+# The desktop services ordinary applications expect, each only when installed and not already
+# running: a keyring (Secret Service), an authentication agent (polkit) when the shell has no
+# built-in one, and an on-screen keyboard on a device without a physical keyboard.
+has_name() { dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus.NameHasOwner "string:$1" 2>/dev/null | grep -q 'boolean true'; }
+if ! has_name org.freedesktop.secrets && command -v gnome-keyring-daemon >/dev/null 2>&1; then
+    eval "$(gnome-keyring-daemon --start --components=secrets 2>/dev/null)" && export SSH_AUTH_SOCK
+fi
+if [ ! -x "$prefix/libexec/field-signal/polkit-agent-builtin" ]; then
+    for agent in /usr/libexec/polkit-gnome-authentication-agent-1 /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 \
+                 /usr/libexec/polkit-kde-authentication-agent-1 /usr/lib/polkit-kde-authentication-agent-1 \
+                 "$(command -v lxqt-policykit-agent 2>/dev/null)" "$(command -v polkit-mate-authentication-agent-1 2>/dev/null)"; do
+        [ -n "$agent" ] && [ -x "$agent" ] && { supervise polkit-agent "$agent" & break; }
+    done
+fi
+# a keyboard with letters among the input devices, or a device profile that has one
+physical_keyboard() { "$FIELD_SIGNAL_CTL" has-keyboard; }
+# Locked from the first frame, as the phone's session always was (protection: ~/.config/titan/lock.toml)
+[ -x "$prefix/bin/field-signal-lock" ] && "$prefix/bin/field-signal-lock" --daemonize >> "$run/lock.log" 2>&1
+# the design grid is the person's choice (Appearance → Fine tune); a fresh profile takes it from
+# the device: 720 on the square Titan screen, the output's own width elsewhere
+supervise shell "$FIELD_SIGNAL_BIN" --compositor niri &
+"$libexec/panel-supervise" > "$run/panel.log" 2>&1 &
+if [ $# -gt 0 ]; then
+    supervise keyboard "$@" &
+elif ! physical_keyboard; then
+    # no keyboard engine and no keyboard: an on-screen one (input-method-v2 / virtual-keyboard)
+    for osk in squeekboard wvkbd-mobintl wvkbd-deskintl; do
+        command -v "$osk" >/dev/null 2>&1 && { supervise osk "$osk" & break; }
+    done
+fi
+# the screen reader, when the person switched it on (Settings → Accessibility)
+grep -qs '^screenReader=true' "${XDG_CONFIG_HOME:-$HOME/.config}/FieldSignal/Prototype.conf" &&
+    command -v orca >/dev/null 2>&1 && supervise orca orca --replace &
+
+# Gestures (titan-gestured of Titan DE, joined to this shell): the keyboard's touch sensor,
+# mouse mode (◁ + □), the radial menu, the side buttons, power and volume keys. It needs
+# /dev/uinput and must find the keyboard engine's socket first (else it takes the keyboard).
+gestures=${FIELD_SIGNAL_GESTURES:-$prefix/lib/field-signal/gestures}
+if [ -d "$gestures/titan_gestured" ] && [ -w /dev/uinput ]; then
+    (
+        for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/titan-keyboard.sock" ] && break; sleep 0.1; done
+        export FIELD_SIGNAL_LOCK="$prefix/bin/field-signal-lock"
+        supervise gestures env PYTHONPATH="$gestures" python3 -m titan_gestured.daemon
+    ) &
+fi
+wait
