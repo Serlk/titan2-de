@@ -911,6 +911,13 @@ void Shell::closeTask(const QString &id) {
     setPage("tasks");
 }
 
+// A program opens a new window on every tap only when that is its nature: a terminal (one
+// window per job). A desktop file that says it has a single main window never does.
+static bool manyWindowsByDefault(GDesktopAppInfo *app) {
+  if (g_desktop_app_info_get_boolean(app, "SingleMainWindow")) return false;
+  const QString categories = QString::fromUtf8(g_desktop_app_info_get_categories(app));
+  return categories.split(';').contains("TerminalEmulator");
+}
 void Shell::loadApps(bool quiet) {
   // quiet: the watcher's reload — the list stays as it is (no "loading") until the new one is ready
   if (!quiet) {
@@ -977,6 +984,7 @@ void Shell::loadApps(bool quiet) {
           {"kind", "external"},
           {"icon", "app"},
           {"wmClass", QString::fromUtf8(g_desktop_app_info_get_startup_wm_class(G_DESKTOP_APP_INFO(app)))},
+          {"manyWindows", manyWindowsByDefault(G_DESKTOP_APP_INFO(app))},
           {"iconName", iconpath::find(iconName, iconThemes)}});
     }
     g_list_free_full(apps, g_object_unref);
@@ -1180,6 +1188,10 @@ void Shell::runCommand(int index) {
   }
 }
 QString Shell::windowForApp(const QString &desktopEntry, const QString &name) const {
+  const auto all = windowsForApp(desktopEntry, name);
+  return all.isEmpty() ? QString() : all.first();
+}
+QStringList Shell::windowsForApp(const QString &desktopEntry, const QString &name) const {
   // "org.telegram.desktop" is an id that ends in ".desktop" itself: both readings are tried
   QStringList entries;
   if (!desktopEntry.isEmpty()) entries << desktopEntry;
@@ -1189,6 +1201,7 @@ QString Shell::windowForApp(const QString &desktopEntry, const QString &name) co
     for (const auto &entry : entries)
       if (item.toMap().value("id").toString() == "desktop:" + entry + ".desktop")
         wmClasses << item.toMap().value("wmClass").toString();
+  QStringList found;
   for (const auto &row : windowTasks()) {
     const auto w = row.toMap();
     const auto appId = w.value("appId").toString();
@@ -1197,9 +1210,36 @@ QString Shell::windowForApp(const QString &desktopEntry, const QString &name) co
     const bool byEntry = std::any_of(entries.begin(), entries.end(), [&](const QString &e) { return same(e) || same(e.section('.', -1)); });
     if (byEntry || std::any_of(wmClasses.begin(), wmClasses.end(), same) || same(name) ||
         (!name.isEmpty() && taskEntry(w.value("id").toString()).value("name").toString().compare(name, Qt::CaseInsensitive) == 0))
-      return w.value("id").toString();
+      found << w.value("id").toString();
   }
-  return {};
+  // the most recently used first (the recents' order)
+  std::stable_sort(found.begin(), found.end(), [this](const QString &a, const QString &b) {
+    const auto at = [this](const QString &id) { const int i = m_tasks.indexOf(id); return i < 0 ? INT_MAX : i; };
+    return at(a) < at(b);
+  });
+  return found;
+}
+bool Shell::appManyWindows(const QString &id) const {
+  const auto key = "windows/" + id.mid(8);
+  if (m_settings.contains(key)) return m_settings.value(key).toBool();
+  return appInfo(id).value("manyWindows").toBool();
+}
+void Shell::setAppManyWindows(const QString &id, bool many) {
+  if (!id.startsWith("desktop:")) return;
+  const auto key = "windows/" + id.mid(8);
+  if (many == appInfo(id).value("manyWindows").toBool()) m_settings.remove(key);   // back to the default
+  else m_settings.setValue(key, many);
+}
+QVariantMap Shell::appWindows(const QString &id) const {
+  const auto row = appInfo(id);
+  const bool external = row.value("kind") == "external" && id.startsWith("desktop:");
+  const auto windows = external ? windowsForApp(id.mid(8), row.value("name").toString()) : QStringList();
+  return {{"count", windows.size()}, {"windows", windows}, {"many", external && appManyWindows(id)},
+          {"external", external && row.value("available").toBool()}, {"name", row.value("name")}};
+}
+void Shell::launchNewWindow(const QString &id) {
+  if (appInfo(id).value("kind") == "external") startApp(id);
+  else launchApp(id);
 }
 void Shell::updateRingHold() {
   // a call ringing in keeps the screen on (no dimming, no blanking) until it is answered or gone
@@ -1263,6 +1303,19 @@ void Shell::launchApp(const QString &id) {
     openTask(row["id"].toString());
     return;
   }
+  // as on Android: the program is open — its window comes back (a second copy is not wanted;
+  // a single-instance program asked again over D-Bus could not even raise itself)
+  if (!appManyWindows(id)) {
+    if (const auto window = windowForApp(id.mid(8), row.value("name").toString()); !window.isEmpty()) {
+      setQuery("");
+      openTask(window);
+      return;
+    }
+  }
+  startApp(id);
+}
+void Shell::startApp(const QString &id) {
+  const auto row = appInfo(id);
   auto *app = g_desktop_app_info_new(id.mid(8).toUtf8().constData());
   if (!app) {
     notify(trKey("launchFailed"));
@@ -1277,6 +1330,22 @@ void Shell::launchApp(const QString &id) {
   } else
     notify(trKey(ok ? (sessionMode() ? "openedSession" : "openedExternal")
                     : "launchFailed"));
+  if (!ok || !m_niri.connected()) return;
+  // A running program started again is asked over D-Bus (or by its own single-instance check)
+  // and opens or presents a window — without an activation token it cannot raise it on Wayland.
+  // If the shell is still in front a moment later, it brings the program's window itself: a new
+  // one if it appeared, else the one it had.
+  const auto name = row.value("name").toString();
+  const auto before = windowsForApp(id.mid(8), name);
+  // (a slow start must not be mistaken for that: the old window comes only after a longer wait)
+  for (const int wait : {1500, 4000})
+    QTimer::singleShot(wait, this, [this, id, name, before, last = wait == 4000] {
+      if (!m_niri.shellFocused()) return;          // something came up, or the person went on
+      const auto now = windowsForApp(id.mid(8), name);
+      for (const auto &window : now)
+        if (!before.contains(window)) { openTask(window); return; }
+      if (last && !now.isEmpty()) openTask(now.first());
+    });
 }
 void Shell::launchTerminal() {
   for (const auto &name :

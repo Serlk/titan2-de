@@ -27,6 +27,14 @@ static QQuickItem *findVisual(QQuickItem *item, const QString &name) {
       return found;
   return nullptr;
 }
+// A popup sits in the middle of the window (the overlay is scaled with the viewport: a popup
+// anchored to the overlay itself ended up off to the right and below)
+static bool centeredPopup(QQuickWindow *w, QObject *popup) {
+  auto *item = popup->property("background").value<QQuickItem *>();
+  if (!item) return false;
+  const auto centre = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+  return std::abs(centre.x() - w->width() / 2.0) < 12;
+}
 
 // The panel process's link to the shell, as PanelBar.qml sees it (src/panel.cpp): a state and send()
 class FakePanel : public QObject {
@@ -529,6 +537,32 @@ private Q_SLOTS:
     w->close();
   }
 
+  // a held program tile: its menu (open, a new window, one or many windows, close)
+  void appMenu() {
+    Shell s;
+    s.setTexture(false); s.setMotion(false); s.setLogicalSize(480); s.setLanguage("ru"); s.setTextScale(1.2);
+    s.setPage("home");
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("Shell", &s);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(w && QTest::qWaitForWindowExposed(w));
+    QObject *menu = nullptr;
+    QTRY_VERIFY((menu = w->findChild<QObject *>("appMenu")));
+    menu->setProperty("info", QVariantMap{{"name", "Firefox"}, {"count", 2}, {"windows", QStringList{}}, {"many", false}, {"external", true}});
+    QVERIFY(QMetaObject::invokeMethod(menu, "open"));
+    QTRY_VERIFY(menu->property("opened").toBool());
+    QTRY_VERIFY(centeredPopup(w, menu));
+    if (const auto capture = qEnvironmentVariable("FIELD_SIGNAL_SETTINGS_CAPTURE_DIR"); !capture.isEmpty()) {
+      QDir().mkpath(capture); QTest::qWait(300); QVERIFY(w->grabWindow().save(capture + "/app-menu-ru.png"));
+      s.setLanguage("en");
+      menu->setProperty("info", QVariantMap{{"name", "foot"}, {"count", 0}, {"windows", QStringList{}}, {"many", true}, {"external", true}});
+      QTest::qWait(300); QVERIFY(w->grabWindow().save(capture + "/app-menu-en.png"));
+    }
+    w->close();
+  }
+
   void keyboardSection() {
     // The engine's data makes the section appear; edits land in its config.toml.
     QTemporaryDir data;
@@ -647,9 +681,14 @@ private Q_SLOTS:
     holdFirst();
     auto *logMenu = w->findChild<QObject *>("callLogMenu"); QVERIFY(logMenu);
     QTRY_VERIFY(logMenu->property("opened").toBool());
+    QTRY_VERIFY(centeredPopup(w, logMenu));
     QVERIFY(QMetaObject::invokeMethod(findVisual(w->contentItem(), "callLogSave"), "clicked"));
     auto *editor = w->findChild<QObject *>("contactEditor"); QVERIFY(editor);
     QTRY_VERIFY(editor->property("opened").toBool());
+    QTRY_VERIFY(centeredPopup(w, editor));
+    if (const auto capture = qEnvironmentVariable("FIELD_SIGNAL_SETTINGS_CAPTURE_DIR"); !capture.isEmpty()) {
+      QDir().mkpath(capture); QTest::qWait(300); QVERIFY(w->grabWindow().save(capture + "/contact-editor.png"));
+    }
     QCOMPARE(findVisual(w->contentItem(), "contactNumber")->property("text").toString(), "+70000000002");
     findVisual(w->contentItem(), "contactName")->setProperty("text", "Анна");
     QVERIFY(QMetaObject::invokeMethod(findVisual(w->contentItem(), "contactSave"), "clicked"));

@@ -1001,5 +1001,14 @@
   "favoriteContact": "Избранный: звонки и сообщения выделяются",
   "writeMessage": "Написать сообщение",
   "deleteFromLog": "Удалить из журнала",
-  "confirmDelete": "Удалить насовсем?"
+  "confirmDelete": "Удалить насовсем?",
+  "openWindows": "Открыто окон: %1",
+  "backToWindow": "Вернуться к окну",
+  "openApp": "Открыть",
+  "newWindow": "Новое окно",
+  "manyWindows": "Несколько окон",
+  "manyWindowsHint": "Каждое нажатие открывает новое окно, как у терминала.",
+  "oneWindowHint": "Нажатие возвращает к открытому окну, как на Android. Ещё одно окно — удержанием значка.",
+  "closeAllWindows": "Закрыть все окна",
+  "closeWindow": "Закрыть окно"
 }

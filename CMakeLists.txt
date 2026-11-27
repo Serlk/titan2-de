@@ -67,7 +67,7 @@ endif()
 qt_add_resources(field-core assets PREFIX / FILES
     qml/Main.qml qml/Theme.qml qml/qmldir qml/PanelFrame.qml qml/TypeText.qml qml/SimBadge.qml qml/SimPicker.qml qml/SignalBars.qml
     qml/SectionLabel.qml qml/ControlButton.qml qml/Glyph.qml qml/Decode.qml qml/Osd.qml qml/Clock.qml qml/Banner.qml qml/PanelBar.qml qml/PanelNotice.qml qml/PanelEdge.qml qml/Home.qml qml/Overview.qml qml/Settings.qml
-    qml/Notes.qml qml/AppIcon.qml qml/HomeModule.qml qml/Glitch.qml qml/GlitchEffect.qml qml/GlitchPopup.qml qml/Shade.qml qml/SystemChannel.qml qml/JournalChannel.qml qml/Phone.qml qml/Messages.qml qml/Files.qml qml/System.qml qml/Favorites.qml qml/IconButton.qml qml/FieldControls.qml
+    qml/Notes.qml qml/AppIcon.qml qml/HomeModule.qml qml/Glitch.qml qml/GlitchEffect.qml qml/GlitchPopup.qml qml/Shade.qml qml/SystemChannel.qml qml/JournalChannel.qml qml/Phone.qml qml/Messages.qml qml/Files.qml qml/System.qml qml/Favorites.qml qml/AppMenu.qml qml/IconButton.qml qml/FieldControls.qml
     qml/AppearanceSettings.qml qml/SettingSlider.qml qml/SettingChoice.qml qml/SettingInput.qml qml/SettingCard.qml
     qml/LookCard.qml qml/LabelEditor.qml qml/WallpaperPicker.qml qml/Welcome.qml qml/LevelStrip.qml qml/GestureSettings.qml qml/SecuritySettings.qml qml/FingerprintArt.qml qml/PinField.qml qml/UpdatesSettings.qml qml/BackupSettings.qml qml/AccessibilitySettings.qml
     qml/DisplayConfirmation.qml qml/PairingDialog.qml qml/SettingsForm.qml qml/DeviceSettings.qml qml/KeyboardSettings.qml qml/HotspotSettings.qml qml/PanelSettings.qml qml/NetworkProfiles.qml

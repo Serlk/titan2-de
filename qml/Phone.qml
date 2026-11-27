@@ -277,7 +277,6 @@ FocusScope {
         property var call: ({})
         function show(item) { call = item; open(); }
         objectName: "callLogMenu"
-        parent: Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(420, (parent ? parent.width : 420) - 24)
         modal: true
@@ -344,7 +343,6 @@ FocusScope {
             if (Shell.contacts.save(c)) close();
         }
         objectName: "contactEditor"
-        parent: Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(460, (parent ? parent.width : 460) - 24)
         modal: true

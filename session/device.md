@@ -232,6 +232,17 @@ to the left comes back toward the newest. The order holds still while switching 
 as a row, the one switched to lit); when the steps stop, the program chosen becomes the most
 recent. The ends hold: there is no wrapping round.
 
+## Programs: one window or many
+
+As on Android, a tap on a program that already has a window brings that window back (the most
+recently used one) instead of starting it again: a single-instance program asked a second time over
+D-Bus could not raise its own window on Wayland without an activation token, and nothing happened.
+Terminals (`Categories=TerminalEmulator`) open a new window on every tap; `SingleMainWindow=true`
+keeps a program to one. Holding a program in **Programs** or in the search opens its menu: back to
+the window / open, a new window (once), **Many windows** (the per-program choice, kept in the
+shell's settings as `windows/<desktop-id>`), close the window(s). After a launch, if the shell is
+still in front, it raises the program's new window itself (1.5 s), or its old one (4 s).
+
 ## Calls and notifications
 
 During a call (not while it rings in, not on the speaker) the proximity sensor is claimed from

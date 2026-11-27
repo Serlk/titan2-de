@@ -1001,5 +1001,14 @@
   "favoriteContact": "Favourite: calls and messages stand out",
   "writeMessage": "Write a message",
   "deleteFromLog": "Remove from the call log",
-  "confirmDelete": "Delete for good?"
+  "confirmDelete": "Delete for good?",
+  "openWindows": "Open windows: %1",
+  "backToWindow": "Back to its window",
+  "openApp": "Open",
+  "newWindow": "New window",
+  "manyWindows": "Many windows",
+  "manyWindowsHint": "Every tap opens a new window, as with a terminal.",
+  "oneWindowHint": "A tap brings back the open window, as on Android. Another window: hold the icon.",
+  "closeAllWindows": "Close all windows",
+  "closeWindow": "Close the window"
 }

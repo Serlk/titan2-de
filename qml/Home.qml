@@ -199,7 +199,11 @@ FocusScope {
                     TypeText { width: parent.width; text: modelData.name; font.family: Theme.display; font.weight: Font.DemiBold; color: current ? Theme.selectionInk : Theme.ink; elide: Text.ElideRight }
                     TypeText { width: parent.width; text: modelData.detail || ""; font.pixelSize: Theme.small; color: current ? Theme.selectionInk : Theme.muted; elide: Text.ElideRight }
                 }
-                TapHandler { onTapped: { root.selection = index; Shell.launchResult(index); } }
+                TapHandler {
+                    onTapped: { root.selection = index; Shell.launchResult(index); }
+                    // a program: open, a new window, one or many windows (AppMenu)
+                    onLongPressed: if (String(modelData.id).startsWith("desktop:")) { root.selection = index; appMenu.show(modelData.id); }
+                }
             }
         }
 
@@ -280,6 +284,8 @@ FocusScope {
             }
         }
     }
+
+    AppMenu { id: appMenu }
 
     // ---------------------------------------------------------------- 01 MAIN
     Component {
@@ -473,7 +479,11 @@ FocusScope {
                     maximumLineCount: 2
                     elide: Text.ElideRight
                 }
-                TapHandler { id: programTap; onTapped: Shell.launchApp(modelData.id) }
+                TapHandler {
+                    id: programTap
+                    onTapped: Shell.launchApp(modelData.id)
+                    onLongPressed: appMenu.show(modelData.id)
+                }
             }
         }
     }

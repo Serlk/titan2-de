@@ -292,8 +292,17 @@ public:
   // the power menu's "Screenshot": of what was on screen before the menu, not of the menu
   Q_INVOKABLE void screenshotFromMenu();
   Q_INVOKABLE QString takePhoneTab() { return std::exchange(m_phoneTab, QString()); }
-  // a window of the program named by a desktop id (with or without .desktop) or by its name
+  // a window of the program named by a desktop id (with or without .desktop) or by its name;
+  // all its windows, the most recently used first
   QString windowForApp(const QString &desktopEntry, const QString &name) const;
+  QStringList windowsForApp(const QString &desktopEntry, const QString &name) const;
+  // Programs as on Android: a tap on a program that has a window brings that window back. A
+  // program set to "many windows" (terminals by default: Categories=TerminalEmulator) opens a
+  // new one on every tap. The choice is the person's, per program (held tile → menu).
+  Q_INVOKABLE QVariantMap appWindows(const QString &id) const;   // {count, windows, many, external, name}
+  Q_INVOKABLE bool appManyWindows(const QString &id) const;
+  Q_INVOKABLE void setAppManyWindows(const QString &id, bool many);
+  Q_INVOKABLE void launchNewWindow(const QString &id);           // whatever the setting
   // a tray item's menu (com.canonical.dbusmenu), and choosing an entry of it
   Q_INVOKABLE QVariantList trayMenu(const QString &key) const;
   Q_INVOKABLE void trayMenuEvent(const QString &key, int id);
@@ -364,6 +373,7 @@ public:
   Q_INVOKABLE void resetFavorite(int slot);
   Q_INVOKABLE void launchFavorite(int slot);
   Q_INVOKABLE void launchApp(const QString &id);
+  void startApp(const QString &id);
   QString note() const { return m_note; }
   QString noteStatus() const { return m_noteStatus; }
   QString filePath() const { return m_filePath; }

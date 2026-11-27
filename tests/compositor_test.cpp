@@ -229,6 +229,51 @@ private Q_SLOTS:
     QCOMPARE(invoked.count(), 1);
   }
 
+  // Programs as on Android: a tap on an open program brings its window back (a single-instance
+  // program asked again over D-Bus could not raise itself); terminals open a new window each time.
+  void programsAsOnAndroid() {
+    QTemporaryDir directory;
+    FakeNiri fake(directory.filePath("niri.sock"));
+    Shell shell;
+    shell.connectCompositor(fake.server.fullServerName());
+    QTRY_COMPARE(fake.streams, 1);
+    const QString editor = "desktop:fs-editor.desktop", terminal = "desktop:fs-term.desktop";
+    QTRY_VERIFY(shell.appWindows(editor)["external"].toBool());
+    QVERIFY(shell.appWindows(terminal)["external"].toBool());
+    auto edit = FakeNiri::window(6, "notes.txt"), term = FakeNiri::window(7, "~");
+    edit["app_id"] = "fs-editor";
+    term["app_id"] = "fs-term";
+    fake.send({{"WindowsChanged", QJsonObject{{"windows", QJsonArray{FakeNiri::window(9, "Shell", true, true), edit, term}}}}});
+    QTRY_COMPARE(shell.windowTasks().size(), 2);
+    QVERIFY(!shell.appManyWindows(editor));
+    QVERIFY(shell.appManyWindows(terminal));                     // Categories=TerminalEmulator
+    QCOMPARE(shell.appWindows(editor)["count"].toInt(), 1);
+    const auto focused = [&fake] {
+      QList<int> ids;
+      for (const auto &a : fake.actions)
+        if (a["Action"].toObject().contains("FocusWindow")) ids << a["Action"].toObject()["FocusWindow"].toObject()["id"].toInt();
+      return ids;
+    };
+    fake.actions.clear();
+    shell.launchApp(editor);
+    QTRY_COMPARE(focused(), QList<int>{6});
+    fake.actions.clear();
+    shell.launchApp(terminal);                                   // a new window, not the old one
+    QTest::qWait(300);
+    QVERIFY(focused().isEmpty());
+    // the person's choice, per program; the default again is no setting at all
+    shell.setAppManyWindows(terminal, false);
+    QVERIFY(!shell.appManyWindows(terminal));
+    shell.launchApp(terminal);
+    QTRY_COMPARE(focused(), QList<int>{7});
+    shell.setAppManyWindows(terminal, true);
+    QVERIFY(shell.appManyWindows(terminal));
+    shell.setAppManyWindows(editor, true);
+    QVERIFY(shell.appManyWindows(editor) && shell.appWindows(editor)["many"].toBool());
+    shell.setAppManyWindows(editor, false);
+    QVERIFY(!shell.appManyWindows(editor));
+  }
+
   // □: a press opens the recents, a second one goes back to the program; held (niri repeats the
   // bind: the press, then after 600 ms one every 40 ms) it goes home.
   void appSelectKey() {
@@ -412,6 +457,15 @@ int main(int argc, char **argv) {
   QTemporaryDir isolated;
   qputenv("XDG_CONFIG_HOME", isolated.filePath("config").toUtf8());
   qputenv("XDG_DATA_HOME", isolated.filePath("data").toUtf8());
+  // two programs of our own (Exec: true), and none of the machine's
+  QDir().mkpath(isolated.filePath("data/applications"));
+  QDir().mkpath(isolated.filePath("none"));
+  qputenv("XDG_DATA_DIRS", isolated.filePath("none").toUtf8());
+  for (const auto &[file, extra] : {std::pair{"fs-editor", ""}, {"fs-term", "Categories=System;TerminalEmulator;\n"}}) {
+    QFile f(isolated.filePath(QString("data/applications/%1.desktop").arg(file)));
+    if (f.open(QIODevice::WriteOnly))
+      f.write(QString("[Desktop Entry]\nType=Application\nName=%1\nExec=true\n%2").arg(file, extra).toUtf8());
+  }
   QCoreApplication app(argc, argv);
   app.setOrganizationName("FieldSignalTests");
   app.setApplicationName("Compositor");
