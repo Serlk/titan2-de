@@ -24,7 +24,7 @@ for package in packages:
     for name in sorted(os.listdir(tests)):
         if not (name.startswith("test_") and name.endswith(".py")):
             continue
-        if name == "test_hwkeys.py" and not has_evdev:
+        if name in ("test_hwkeys.py", "test_wakekeys.py") and not has_evdev:
             print("skipped (no python-evdev):", name)
             continue
         sys.path.insert(0, tests)

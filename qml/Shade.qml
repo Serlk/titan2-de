@@ -225,10 +225,7 @@ Window {
                 if (list.length) shade.peek = Math.max(0, Math.min(Math.min(list.length, 8) - 1, Math.max(0, shade.peek) + (args.d || 0)));
                 break;
             case "peek_activate":
-                if (picked) {
-                    const preferred = (picked.actions || []).find(a => a.id === "default");
-                    if (preferred) Shell.notifications.invoke(picked.id, preferred.id);
-                }
+                if (picked) Shell.activateNotification(picked.id);
                 shade.close();
                 break;
             case "peek_dismiss": if (picked) Shell.notifications.dismiss(picked.id); break;
@@ -484,7 +481,7 @@ Window {
                                     }
                                     TypeText {
                                         visible: tileItem.tileState.action !== true
-                                        text: tileItem.tileState.state || (tileItem.tileState.on ? "ON" : "OFF")
+                                        text: tileItem.tileState.state || Theme.text(tileItem.tileState.on ? "on" : "off")
                                         elide: Text.ElideRight
                                         Layout.fillWidth: true
                                         font.family: Theme.mono; font.pixelSize: Theme.small
@@ -716,8 +713,7 @@ Window {
                         Connections { target: shade; function onArrive(all) { if (all) noteGlitch.enter(); } }
                         TapHandler {
                             onTapped: {
-                                const preferred = (card.modelData.actions || []).find(a => a.id === "default");
-                                if (preferred) { Shell.notifications.invoke(card.modelData.id, preferred.id); shade.close(); }
+                                if (Shell.activateNotification(card.modelData.id)) shade.close();
                                 else if (card.modelData.body || card.extra.length || card.canReply) card.open = !card.open;
                             }
                             onLongPressed: card.open = !card.open

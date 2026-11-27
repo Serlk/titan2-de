@@ -150,6 +150,8 @@ Control::Control(Shell *shell, QObject *parent)
                 else if (command == "home" || command == "tasks" ||
                          command == "settings" || command == "favorites")
                   m_shell->presentPage(command);
+                else if (command == "appselect")
+                  m_shell->appSelectKey();              // □: press — the recents, hold — home
                 else if (command == "notifications")
                   m_shell->showNotifications();
                 else if (command == "controls")

@@ -23,6 +23,7 @@
 #include "keylight.h"
 #include "powerwatch.h"
 #include "hotspot.h"
+#include "proximity.h"
 #include <QElapsedTimer>
 #include <functional>
 #include <QDateTime>
@@ -57,6 +58,8 @@ class Shell : public QObject {
   Q_PROPERTY(QString flicker READ flicker WRITE setFlicker NOTIFY appearanceChanged)
   // Phone: the modem only in the phone session; call log, messages and contacts always
   Q_PROPERTY(bool phoneEnabled READ phoneEnabled CONSTANT)
+  // the phone's own session (device-session), not a nested one on a computer
+  Q_PROPERTY(bool deviceSession READ deviceSession CONSTANT)
   Q_PROPERTY(QObject *modem READ modem CONSTANT)
   Q_PROPERTY(QObject *telephony READ telephony CONSTANT)
   Q_PROPERTY(QObject *history READ history CONSTANT)
@@ -108,6 +111,8 @@ class Shell : public QObject {
   Q_PROPERTY(QObject *polkit READ polkit CONSTANT)         // the authentication agent's dialog
   // the keyboard backlight's settings (titan-gestured owns the light: KEYBOARD-BACKLIGHT-spec)
   Q_PROPERTY(QObject *keyLight READ keyLight CONSTANT)
+  // a call held to the ear: the screen is dark and takes no touch (the cheek)
+  Q_PROPERTY(bool proximityNear READ proximityNear NOTIFY proximityChanged)
   Q_PROPERTY(QObject *hotspot READ hotspot CONSTANT)     // the Wi-Fi hotspot (NetworkManager), its VPN mode
   Q_PROPERTY(QObject *fingerprint READ fingerprint CONSTANT)   // fprintd: the enrolled fingers, enrollment
   // accessibility: bigger touch targets, a mark (✓) on everything switched on, the screen reader
@@ -195,6 +200,7 @@ public:
   void rest();   // as after the idle delay: no input lately (tests, a blanked screen)
   bool eventFilter(QObject *watched, QEvent *event) override;   // installed on the application
   Q_INVOKABLE void retryData();
+  static bool deviceSession() { return qEnvironmentVariable("FIELD_SIGNAL_SESSION") == "device"; }
   static bool phoneSession() {
     return qEnvironmentVariable("FIELD_SIGNAL_SESSION") == "device" || qEnvironmentVariable("FIELD_SIGNAL_PHONE") == "1";
   }
@@ -213,8 +219,15 @@ public:
   static bool ownSession() {
     return qEnvironmentVariable("FIELD_SIGNAL_NESTED") == "1" || qEnvironmentVariable("FIELD_SIGNAL_SESSION") == "device";
   }
-  // Hardware ◁: inside an application return to the shell, in the shell act as Escape.
+  // ◁ (the key, the side edge swipe): in an application, back inside it — titan-gestured sends
+  // the program's own back key (Esc, Alt+←; Android Back in ATL); without titan-gestured, back to
+  // the shell. In the shell: Escape (dialog, section, search).
   void goBack();
+  // □ (XF86AppSelect): a press — the recents (again — back to the program); held — home.
+  // niri gives a bind no release, only its key repeat: the press at once, then after the repeat
+  // delay (600 ms) one every 40 ms; two of those close together are a hold.
+  void appSelectKey();
+  static constexpr int AppSelectNewPressMs = 900, AppSelectRepeatMs = 150, AppSelectDelayMs = 450;
   QString page() const { return m_page; }
   bool navigationBlocked() const { return m_navigationBlocked; }
   void setNavigationBlocked(bool value) {
@@ -271,6 +284,16 @@ public:
   Q_INVOKABLE bool importBackup(const QString &path);
   Q_INVOKABLE void restartShell();
   Q_INVOKABLE void openApp(const QString &desktopId) { launchApp("desktop:" + desktopId); }
+  // A tap on a notification: its "default" action goes to the program, and the shell raises the
+  // program's window itself (on Wayland a program cannot raise itself without an activation
+  // token, which a notification server does not give); without the action and a window, the
+  // program is started from its desktop file. False: nothing to open (the caller shows the shade).
+  Q_INVOKABLE bool activateNotification(uint id);
+  // the power menu's "Screenshot": of what was on screen before the menu, not of the menu
+  Q_INVOKABLE void screenshotFromMenu();
+  Q_INVOKABLE QString takePhoneTab() { return std::exchange(m_phoneTab, QString()); }
+  // a window of the program named by a desktop id (with or without .desktop) or by its name
+  QString windowForApp(const QString &desktopEntry, const QString &name) const;
   // a tray item's menu (com.canonical.dbusmenu), and choosing an entry of it
   Q_INVOKABLE QVariantList trayMenu(const QString &key) const;
   Q_INVOKABLE void trayMenuEvent(const QString &key, int id);
@@ -408,6 +431,8 @@ Q_SIGNALS:
   void windowTasksChanged();
   void snapshotsChanged();
   void raiseRequested();
+  void phoneTabRequested(const QString &tab);
+  void proximityChanged();     // the phone section opens on this tab (dial, log, contacts)
   void backRequested();
   void fieldControlsRequested();
   void notificationSettingsRequested();
@@ -513,11 +538,23 @@ private:
   bool m_largeTargets = false, m_stateMarks = false, m_screenReader = false;
   int m_quietWindow = -1;          // last quiet-hours state seen (−1 unknown): switches only at edges
   void checkQuietHours(const QTime &now);
+  // a notification at 15 % and again at 5 % (critical: through do not disturb) while on battery;
+  // gone when charging; its button turns the power saver on
+  void checkBatteryWarning();
+  int m_batteryWarned = 100;           // the last threshold warned about (100: none)
+  uint m_batteryNotice = 0;
   bool m_firstRun = false;
   bool m_charging = false;
   bool m_plugged = false, m_powerRead = false;   // a charger online; the first reading is done
   PowerWatch m_powerWatch;
   Hotspot m_hotspot;
+  Proximity m_proximity;
+  void updateProximity();              // wanted while a call is up, not ringing in, not on the speaker
+  void updateRingHold();
+  bool m_alarmHold = false, m_ringHold = false;   // the screen held on: an alarm, a call ringing in
+public:
+  bool proximityNear() const { return m_proximity.near(); }
+private:
   QVariantMap m_wifi;      // the last wifiStatus() the panel got
   void loadStrings();
   void loadApps(bool quiet = false);
@@ -553,6 +590,13 @@ private:
   QStringList m_switchOrder;   // the order frozen for a quick switch
   int m_switchPos = -1;
   QTimer m_switchSettle;
+  QString m_phoneTab;
+  QString m_menuReturn;                // the window under the power menu                  // asked for before the phone section was built
+  QElapsedTimer m_appSelectClock;
+  qint64 m_appSelectLast = -1;
+  bool m_appSelectHeld = false;
+  QTimer m_appSelectPending;           // the first repeat, or a second press: the next event tells
+  void appSelectTap();
   void touchTask(const QString &id);   // used now: to the front (not during a quick switch)
   QString currentTask() const;         // the focused window, or the shell's section on screen
   void captureThen(std::function<void()> next);   // the window on screen into its card, then go

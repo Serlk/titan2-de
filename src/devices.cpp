@@ -495,6 +495,10 @@ QVariantList Devices::parseAudio(const QByteArray &text, const QString &defaultN
   QVariantList result;
   for (const auto &item : QJsonDocument::fromJson(text).array()) {
     const auto entry = item.toObject();
+    // a sink's monitor (what the speaker plays) is not a microphone: out, unless it is the default
+    if (entry.value("properties").toObject().value("device.class").toString() == "monitor" &&
+        entry.value("name").toString() != defaultName)
+      continue;
     const auto volumes = entry.value("volume").toObject();
     double volume = 0;
     for (auto it = volumes.begin(); it != volumes.end(); ++it) volume += it.value().toObject().value("value").toDouble() / 65536.0 * 100;
@@ -596,14 +600,36 @@ void Devices::refreshLocale() {
     });
   });
 }
+QVariantList Devices::userVolumes(const QVariantList &mounts) {
+  static const QStringList pseudo{"tmpfs", "devtmpfs", "ramfs", "squashfs", "efivarfs", "overlay", "fuse.portal",
+                                  "fuse.gvfsd-fuse", "autofs", "proc", "sysfs", "cgroup2", "nsfs"};
+  static const QStringList places{"/home", "/media", "/run/media", "/mnt"};
+  QVariantList out;
+  QString rootDevice;
+  for (const auto &m : mounts)
+    if (m.toMap().value("path") == "/") rootDevice = m.toMap().value("device").toString();
+  QStringList seen{rootDevice};
+  for (const auto &value : mounts) {
+    auto m = value.toMap();
+    const auto path = m.value("path").toString(), device = m.value("device").toString();
+    if (path == "/") { m["internal"] = true; out.prepend(m); continue; }
+    if (pseudo.contains(m.value("type").toString()) || m.value("total").toDouble() <= 0) continue;
+    const bool place = std::any_of(places.begin(), places.end(), [&](const QString &p) { return path == p || path.startsWith(p + '/'); });
+    if (!place || (!device.isEmpty() && seen.contains(device))) continue;
+    seen << device;
+    out << m;
+  }
+  return out;
+}
 void Devices::refreshStorage() {
-  QVariantList disks;
+  QVariantList mounts;
   for (const auto &s : QStorageInfo::mountedVolumes()) {
     if (!s.isValid() || !s.isReady() || s.bytesTotal() <= 0) continue;
-    disks << QVariantMap{{"path", s.rootPath()}, {"name", s.displayName()}, {"type", QString::fromUtf8(s.fileSystemType())},
-                         {"total", double(s.bytesTotal())}, {"free", double(s.bytesAvailable())}, {"readOnly", s.isReadOnly()}};
+    mounts << QVariantMap{{"path", s.rootPath()}, {"name", s.displayName()}, {"type", QString::fromUtf8(s.fileSystemType())},
+                          {"device", QString::fromUtf8(s.device())}, {"total", double(s.bytesTotal())},
+                          {"free", double(s.bytesAvailable())}, {"readOnly", s.isReadOnly()}};
   }
-  publish("storage", {{"available", true}, {"disks", disks}});
+  publish("storage", {{"available", true}, {"disks", userVolumes(mounts)}});
 }
 void Devices::refreshSession() {
   auto state = std::make_shared<QVariantMap>(QVariantMap{{"available", true}, {"compositorAvailable", !m_compositor.isEmpty()},
@@ -922,6 +948,10 @@ void Devices::perform(const QString &action, const QVariantMap &args) {
     begin(); GError *error = nullptr;
     bool ok = g_app_info_set_as_default_for_type(G_APP_INFO(app), mime.toUtf8().constData(), &error);
     if (ok && mime == "x-scheme-handler/http") ok = g_app_info_set_as_default_for_type(G_APP_INFO(app), "x-scheme-handler/https", &error);
+    if (ok && mime == "x-scheme-handler/http") {            // local pages too, not only links
+      if (error) { g_error_free(error); error = nullptr; }
+      g_app_info_set_as_default_for_type(G_APP_INFO(app), "text/html", &error);
+    }
     if (error) g_error_free(error);
     g_object_unref(app);
     finish(ok, "defaults");

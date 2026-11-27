@@ -27,8 +27,14 @@ class FeaturesTest : public QObject {
     QFile f(path);
     return f.open(QIODevice::ReadOnly) ? f.readAll().trimmed() : QByteArray();
   }
+  // titan's TOML files follow XDG_CONFIG_HOME, not QStandardPaths' test mode: a folder of their own
+  QTemporaryDir isolated;
 private Q_SLOTS:
-  void initTestCase() { QStandardPaths::setTestModeEnabled(true); }
+  void initTestCase() {
+    QStandardPaths::setTestModeEnabled(true);
+    qputenv("XDG_CONFIG_HOME", isolated.filePath("config").toUtf8());
+    qputenv("XDG_DATA_HOME", isolated.filePath("data").toUtf8());
+  }
 
   void unitConversion() {
     auto c = commands::convert("5 km in mi");

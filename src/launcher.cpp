@@ -211,10 +211,41 @@ void Shell::presentPage(const QString &page) {
 void Shell::goBack() {
   if (m_shadeOpen) { setShadeOpen(false); return; }   // ◁ first closes the shade
   if (m_niri.connected() && !m_niri.shellFocused()) {
+    // the keys come from titan-gestured's virtual keyboard (it knows the program's back key);
+    // never KEY_BACK from here: niri's own ◁ bind would take it and bring it back to goBack
+    if (m_titan.state().value("appBack").toBool() && !m_niri.focusedTask().isEmpty()) {
+      m_titan.send({{"event", "back"}});
+      return;
+    }
     returnToShell();
     Q_EMIT raiseRequested();
   } else
     Q_EMIT backRequested();
+}
+void Shell::appSelectKey() {
+  if (!m_appSelectClock.isValid()) m_appSelectClock.start();
+  const qint64 now = m_appSelectClock.elapsed(), gap = now - m_appSelectLast;
+  const bool press = m_appSelectLast < 0 || gap > AppSelectNewPressMs;
+  m_appSelectLast = now;
+  if (press) m_appSelectHeld = false;
+  else if (m_appSelectHeld) return;                     // home is given: the rest of the repeats
+  if (!press && (m_appSelectPending.isActive() || gap <= AppSelectRepeatMs)) {
+    m_appSelectPending.stop();                          // repeats close together: the key is held
+    m_appSelectHeld = true;
+    presentPage("home");
+    return;
+  }
+  if (!press && gap >= AppSelectDelayMs) {              // the first repeat, or a second press
+    m_appSelectPending.start();
+    return;
+  }
+  appSelectTap();
+}
+void Shell::appSelectTap() {
+  if (m_page == "tasks" && (!m_niri.connected() || m_niri.shellFocused()))
+    leaveOverview();                                    // the recents again: back to the program
+  else
+    presentPage("tasks");
 }
 void Shell::cancelSnapshot() {
   m_captureTask.clear();

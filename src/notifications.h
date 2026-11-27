@@ -43,6 +43,7 @@ public:
   Q_INVOKABLE void clear();
   Q_INVOKABLE void markRead();
   Q_INVOKABLE void invoke(uint id, const QString &action);
+  QVariantMap entry(uint id) const;   // the notification as it is kept ({} once gone)
   // the inline reply (KDE's extension of the spec): the text goes back to the application
   Q_INVOKABLE void reply(uint id, const QString &text);
   // the history survives a restart of the shell (AppDataLocation/notifications.json): restored

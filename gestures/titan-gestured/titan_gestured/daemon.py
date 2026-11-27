@@ -41,6 +41,7 @@ from .rotation import rotate  # noqa: E402
 
 from .profiles import SPEED_DIAL, profile_for  # noqa: E402
 from . import fieldsignal  # noqa: E402
+from . import wakekeys  # noqa: E402
 
 SHELL_SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "titan-shell.sock")
 KEYBOARD_SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "titan-keyboard.sock")
@@ -470,6 +471,11 @@ class Daemon:
         # ~/.config/titan/gestures.toml: рука, скорости, тап-клик, порог удержания (titan-settings)
         self.gcfg_mtime = None
         self.gcfg = mouse.DEFAULTS
+        # погашенный экран будят только выбранные клавиши (power.toml wake_keys, см. wakekeys.py)
+        self.wake_mtime = wakekeys.mtime()
+        self.wake_mode = wakekeys.load()
+        self.dark_swallow = set()    # клавиши, нажатые на тёмном экране: их отпускания — никому
+        self._passthrough_sent = None
         self._gestures_config()
         self.mousepad = mouse.Mouse.from_config(self.gcfg)
         self.mt = {}                 # слот → [x, y] в единицах сенсора
@@ -486,6 +492,8 @@ class Daemon:
         self.peek_open = False
         self.notif_count = 0
         self.shell = Shell(self._shell_event)
+        # оболочка может отдавать сюда свайп «назад» ({"event": "back"}): клавиши шлёт только gestured
+        self.shell.send(appBack=True)
         self.niri = Niri(self.refresh)
         self.focus = Focus(self.refresh)
         self.titan = False
@@ -641,19 +649,21 @@ class Daemon:
             self.notif_count = ev["count"]
         elif ev.get("event") == "nav":
             self.nav(ev.get("action"))
+        elif ev.get("event") == "back":
+            self.back(from_shell=True)
         elif ev.get("event") == "rotation":
             self.transform = ev.get("transform") or "normal"
             log("поворот осей сенсора:", self.transform)
         elif ev.get("event") == "power_menu":
             self.power_menu_open = bool(ev.get("open"))
-            if self.link and not self.mouse_on:
-                # в поле ввода буквы иначе заберёт клавиатура — пусть все клавиши идут сюда
-                self.link.send({"cmd": "passthrough", "on": self.power_menu_open})
+            # в поле ввода буквы иначе заберёт клавиатура — пусть все клавиши идут сюда
+            self._sync_passthrough()
         elif ev.get("event") == "rotate_offer":
             self.rotate_offer = bool(ev.get("on"))
         elif ev.get("event") == "screen":
             # оболочка погасила или включила экран (бездействие, кнопка, звонок) — сразу, без опроса DRM
             self.keylight.screen(bool(ev.get("on")))
+            self._screen_was(bool(ev.get("on")))
         elif ev.get("event") == "light":
             self.keylight.lux(ev.get("lux") or 0)
         elif ev.get("event") == "kbdlight":
@@ -715,14 +725,19 @@ class Daemon:
                 self.text_override = True
                 self.refresh()
 
-    def back(self):
+    def back(self, from_shell=False):
+        """◁: назад в программе в фокусе (клавиша её профиля: Esc, Alt+←; в Android-программах ATL
+        Esc без обработчика — это Back). from_shell — ◁ корпуса или свайп от края: их ловит
+        оболочка и передаёт сюда, клавиши шлёт только gestured. KEY_BACK слать нельзя: его забрала
+        бы привязка niri к XF86Back и вернула бы в оболочку."""
         self.text_override = False
         if self.clipboard_open:
             self.tap(E.KEY_ESC)              # открыта панель буфера titan-keyboard — ◁ закрывает её
             return
         if fieldsignal.enabled() and self.niri.home():
-            fieldsignal.nav("back")
-            self.mode("назад")
+            if not from_shell:               # оболочка уже решила, что фокус у программы: не гонять по кругу
+                fieldsignal.nav("back")
+                self.mode("назад")
             return
         b = self.profile()["back"]
         if b:
@@ -764,6 +779,8 @@ class Daemon:
 
     def _keyboard_back(self):
         self.link.send({"cmd": "app", "id": self.niri.app_id() or ""})
+        self._passthrough_sent = None        # клавиатура перезапустилась: режим — заново
+        self._sync_passthrough()
         if self.mouse_on:
             self.set_mouse(False)          # режим мыши — заново по ◁ + □
         self.refresh()
@@ -838,9 +855,10 @@ class Daemon:
             if value == 1:
                 self.power_short()       # на ноутбуке F12 — кнопка питания
             return
-        if not self.screen_on:
-            return
         name = name or TITAN_KEYS.get(code)
+        if not self.screen_on or code in self.dark_swallow:
+            self._dark_key(code, value, name)
+            return
         if self.power_menu_open:
             # открыто меню питания: P R L S, ↵, ◁ — ему; остальное не уходит программам
             if value == 1 and name:
@@ -1041,7 +1059,38 @@ class Daemon:
             if getattr(self, "mousepad", None):
                 self.mousepad.configure(self.gcfg)
             log("настройки жестов:", self.gcfg)
+        wm = wakekeys.mtime()
+        if wm != self.wake_mtime:
+            self.wake_mtime = wm
+            self.wake_mode = wakekeys.load()
+            log("экран будят:", self.wake_mode)
         return True
+
+    def _sync_passthrough(self):
+        """Все клавиши titan-keyboard — сюда: в режиме мыши, в меню питания и пока экран тёмный
+        (иначе буква уйдёт программе и niri включит экран на любое нажатие)."""
+        if not self.link:
+            return
+        on = bool(self.mouse_on or self.power_menu_open or not self.screen_on or self.dark_swallow)
+        if on != self._passthrough_sent:
+            self._passthrough_sent = on
+            self.link.send({"cmd": "passthrough", "on": on})
+
+    def _dark_key(self, code, value, name):
+        """Клавиша на погашенном экране: никому не идёт; будит его, только если так настроено."""
+        if value == 0:
+            self.dark_swallow.discard(code)
+            if self.screen_on and not self.dark_swallow:
+                self._sync_passthrough()     # отпущена клавиша, что разбудила: печать — снова клавиатуре
+            return
+        if value != 1 or code in self.dark_swallow:
+            return
+        self.dark_swallow.add(code)
+        if not self.screen_on and wakekeys.wakes(self.wake_mode, code, name):
+            log("клавиша", name or code, "будит экран")
+            if fieldsignal.enabled():
+                fieldsignal.ctl_sync("power", "wake")
+            self.screen_wake()
 
     def set_mouse(self, on):
         self._kick()
@@ -1068,8 +1117,7 @@ class Daemon:
             if self.pad_touch:
                 self.rec.touch_down(*self._norm(), self.now())   # палец ещё на сенсоре
         log("режим мыши", "вкл" if on else "выкл")
-        if self.link:
-            self.link.send({"cmd": "mouse", "on": on})
+        self._sync_passthrough()
         self.refresh()
 
     def _mouse_chord(self, name, value):
@@ -1890,19 +1938,26 @@ class Daemon:
         if hwkeys.dry() or time.monotonic() - self._screen_set_at < SCREEN_SYNC_GRACE_S:
             return
         real = self.panel.state()
-        if real is True and not self.screen_on:
+        if real is not None:
+            self._screen_was(real)
+
+    def _screen_was(self, on):
+        """Экран включили или погасили без нас (оболочка, звонок, titan-lock)."""
+        if on and not self.screen_on:
             log("экран включили без нас — жесты и клавиши снова работают")
             self.screen_on = True
             self.keylight.screen(True)
             self.rec.set_enabled(True)
             self._kick()
+            self._sync_passthrough()
             self.refresh()
-        elif real is False and self.screen_on:
+        elif not on and self.screen_on:
             log("экран погасили без нас")
             self.screen_on = False
             self.keylight.screen(False)
             self.set_mouse(False)
             self.rec.set_enabled(False)
+            self._sync_passthrough()
             self.refresh()
 
     def screen_off(self, lock=True):
@@ -1910,6 +1965,7 @@ class Daemon:
         self.screen_on = False
         self.set_mouse(False)
         self.rec.set_enabled(False)
+        self._sync_passthrough()
         self.refresh()
         if lock:
             self.lock()
@@ -1924,6 +1980,7 @@ class Daemon:
         self._kick()
         self.screen_on = True
         self.rec.set_enabled(True)
+        self._sync_passthrough()
         self.refresh()
         if not hwkeys.dry():
             self.niri.action("power-on-monitors")

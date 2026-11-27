@@ -41,7 +41,10 @@ Telephony::Telephony(Modems *modems, History *history, Contacts *contacts, Notif
   connect(notifications, &Notifications::ActionInvoked, this, [this](uint id, const QString &action) {
     if (m_smsActions.contains(id) && (action == "default" || action == "reply"))
       Q_EMIT openThread(m_smsActions.take(id));
-    else if (m_callActions.contains(id) && (action == "default" || action == "call")) {
+    else if (m_callActions.contains(id) && action == "default") {
+      m_callActions.remove(id);          // a tap shows the log; calling back is the button's
+      Q_EMIT openLog();
+    } else if (m_callActions.contains(id) && action == "call") {
       const auto [number, slot] = m_callActions.take(id);
       call(number, slot);
     } else if (m_callActions.contains(id) && action == "sms")
@@ -144,7 +147,7 @@ void Telephony::notifyMissed(const Missed &missed) {
   auto summary = dual ? m_tr("missedOnSim").arg(lineTitle(missed.slot)) : m_tr("missedCall");
   auto body = who;
   if (missed.onSlot) body += " · " + m_tr("missedWhileTalking").arg(lineTitle(missed.onSlot));
-  QStringList actions;
+  QStringList actions{"default", m_tr("open")};
   if (!missed.number.isEmpty())
     actions << "call" << (dual ? m_tr("callBackFrom").arg("SIM " + QString::number(missed.slot)) : m_tr("callBack"))
             << "sms" << m_tr("sms");

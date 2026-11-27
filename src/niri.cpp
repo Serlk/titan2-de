@@ -80,6 +80,17 @@ void Niri::lostConnection() {
   m_stream.abort();
   Q_EMIT changed();
 }
+qulonglong Niri::owner(qulonglong id) const {
+  const auto w = m_windows.value(id);
+  const auto pid = w.value("pid").toLongLong();
+  if (w.value("appId").toString() != "android-translation-layer" || pid <= 0)
+    return id;
+  for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it)
+    if (it.key() != id && it.key() != m_shellId && it.value().value("pid").toLongLong() == pid &&
+        it.value().value("appId").toString() != "android-translation-layer")
+      return it.key();
+  return id;
+}
 QString Niri::taskId(qulonglong id) const {
   return QString("window:%1:%2").arg(m_generation).arg(id);
 }
@@ -97,11 +108,11 @@ bool Niri::contains(const QString &task) const {
 QVariantList Niri::windows() const {
   QVariantList rows;
   for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
-    if (it.key() == m_shellId)
+    if (it.key() == m_shellId || owner(it.key()) != it.key())
       continue;
     auto row = it.value();
     row["id"] = taskId(it.key());
-    row["focused"] = it.key() == m_focused;
+    row["focused"] = m_focused && owner(*m_focused) == it.key();
     rows.append(row);
   }
   return rows;
@@ -109,7 +120,7 @@ QVariantList Niri::windows() const {
 QString Niri::focusedTask() const {
   if (!m_focused || m_focused == m_shellId || !m_windows.contains(*m_focused))
     return {};
-  return taskId(*m_focused);
+  return taskId(owner(*m_focused));
 }
 void Niri::consume(const QJsonObject &event) {
   auto put = [this](const QJsonObject &w) {
@@ -121,7 +132,8 @@ void Niri::consume(const QJsonObject &event) {
     const auto id = qulonglong(raw);
     m_windows[id] = {{"title", w.value("title").toString()},
                      {"appId", w.value("app_id").toString()},
-                     {"urgent", w.value("is_urgent").toBool()}};
+                     {"urgent", w.value("is_urgent").toBool()},
+                     {"pid", w.value("pid").toInteger(-1)}};
     if (w.value("pid").toInteger(-1) == QCoreApplication::applicationPid() ||
         w.value("app_id").toString() == "org.fieldsignal.Shell")
       m_shellId = id;

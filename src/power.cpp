@@ -140,6 +140,12 @@ void Power::load() {
   if (!ok || screenOff < 0) screenOff = 120;
   int lockAfter = lock.value("lock_after_s").toInt(&ok);
   if (!ok || lockAfter < -1) lockAfter = 0;
+  auto wakeKeys = tomlfile::unquote(power.value("wake_keys"));
+  if (wakeKeys != "any" && wakeKeys != "power") wakeKeys = "alt";
+  if (wakeKeys != m_wakeKeys) {
+    m_wakeKeys = wakeKeys;
+    Q_EMIT changed();
+  }
   const bool privacy = lock.value("privacy", "true").trimmed() != "false";
   const bool showMedia = lock.value("show_media", "true").trimmed() != "false";
   if (privacy != m_lockPrivacy || showMedia != m_lockShowMedia) {
@@ -288,6 +294,10 @@ void Power::finish() {
 void Power::setScreenOff(int seconds) {
   if (seconds < 0 || seconds > 3600) return;
   if (tomlfile::write(tomlfile::titanConfig("power"), "screen_off_s", QString::number(seconds))) load();
+}
+void Power::setWakeKeys(const QString &keys) {
+  if (keys != "alt" && keys != "any" && keys != "power") return;
+  if (tomlfile::write(tomlfile::titanConfig("power"), "wake_keys", '"' + keys + '"')) load();
 }
 void Power::setLockAfter(int seconds) {
   if (seconds < -1 || seconds > 3600) return;

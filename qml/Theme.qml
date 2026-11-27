@@ -29,14 +29,20 @@ QtObject {
                                     : (Shell.language === "ru" || Shell.style === "studio" ? "DejaVu Sans" : "Oxanium")
     // the look's captions: letter spacing, and heading() for the text itself
     readonly property real headingSpacing: Shell.heading && Shell.heading.spacing !== undefined ? Shell.heading.spacing : 0.6
-    // "Sentence" for a caption the catalog wrote in capitals: short words (VPN, SIM, USB) stay
+    // "Sentence" for a caption the catalog wrote in capitals: short Latin words (VPN, SIM, USB)
+    // stay, unless they are plain English words (THE, OFF); short Russian words (В, ПРИ) are words
+    readonly property var plainShortWords: ["A", "AN", "THE", "OF", "OFF", "ON", "TO", "IN", "AT", "BY", "FOR", "AND", "OR",
+        "IS", "IT", "UP", "OUT", "ALL", "NEW", "VIA", "PER", "MY", "NO", "NOT", "ANY", "ONE", "TWO", "YOU"]
     function sentence(t) {
         if (t !== t.toUpperCase() || t === t.toLowerCase()) return t;
         let first = true;
         return t.split(" ").map(w => {
             const letters = w.replace(/[^A-Za-zА-Яа-яЁё]/g, "");
             if (!letters.length) return w;
-            if (letters.length <= 3 && !first) return w;
+            if (letters.length <= 3 && /^[A-Z]+$/.test(letters) && plainShortWords.indexOf(letters) < 0) {
+                first = false;      // an acronym, at the start too (IP & DNS)
+                return w;
+            }
             const lower = w.toLowerCase();
             const out = first ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
             first = false;

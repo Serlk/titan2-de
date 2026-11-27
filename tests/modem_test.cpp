@@ -240,6 +240,18 @@ private Q_SLOTS:
     hangupAll(p);
     QTRY_VERIFY_WITH_TIMEOUT(p.telephony.lineNotice().isEmpty(), 3000);
     control("SetDsdsPolicy", {false});
+    // the missed call's notification: a tap opens the call log, it never calls back by itself
+    QVariantMap missed;
+    QTRY_VERIFY_WITH_TIMEOUT([&] {
+      for (const auto &v : p.notices.history())
+        if (v.toMap()["body"].toString().contains("+70000000031")) missed = v.toMap();
+      return !missed.isEmpty();
+    }(), 3000);
+    QSignalSpy log(&p.telephony, &Telephony::openLog);
+    p.notices.invoke(missed["id"].toUInt(), "default");
+    QCOMPARE(log.count(), 1);
+    QTest::qWait(300);
+    QVERIFY(p.modems.activeCall().isEmpty());
   }
   // §4.3 before the policy: a second line rings as a banner; end SIM 1 and answer SIM 2
   void secondLineEndAndAnswer() {

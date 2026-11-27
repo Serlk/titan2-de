@@ -30,6 +30,7 @@ Item {
     }
     ScrollView {
         id: scroll
+        objectName: "deviceScroll"
         anchors.fill: parent
         contentWidth: availableWidth
         clip: true
@@ -37,6 +38,7 @@ Item {
             width: scroll.availableWidth
             spacing: 10
             TypeText {
+                visible: !Shell.deviceSession          // on the phone it is plainly the phone's hardware
                 text: Theme.text("hostSettingsHint")
                 font.pixelSize: Theme.small
                 color: Theme.muted
@@ -479,7 +481,7 @@ Item {
                     }
                 }
             }
-            TypeText { visible: root.state.available === true && !(root.state.devices || []).length; text: Theme.text("noBluetoothDevices"); wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.muted }
+            TypeText { visible: root.state.available === true && !(root.state.devices || []).length; text: Theme.text((root.state.adapters || []).some(a => a.powered) ? ((root.state.adapters || []).some(a => a.discovering) ? "bluetoothSearching" : "noBluetoothDevicesOn") : "noBluetoothDevices"); wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.muted }
         }
     }
     Component {
@@ -678,7 +680,7 @@ Item {
                     }
                     ControlButton {
                         objectName: "autoBrightness"
-                        text: Shell.powerManager.autoBrightness ? "ON" : "OFF"
+                        text: Theme.text(Shell.powerManager.autoBrightness ? "on" : "off")
                         highlighted: Shell.powerManager.autoBrightness
                         onClicked: Shell.powerManager.setAutoBrightness(!Shell.powerManager.autoBrightness)
                     }
@@ -689,7 +691,8 @@ Item {
                 delegate: SettingCard {
                     required property var modelData
                     Layout.fillWidth: true
-                    TypeText { text: Theme.text("brightness") + " / " + modelData.name; Layout.fillWidth: true }
+                    // the kernel's name (backlight, amdgpu_bl1) only when there are several panels to tell apart
+                    TypeText { text: Theme.text("brightness") + ((root.state.backlights || []).length > 1 ? " / " + modelData.name : ""); Layout.fillWidth: true }
                     RowLayout {
                         Layout.fillWidth: true
                         SettingSlider {
@@ -745,10 +748,21 @@ Item {
             Repeater {
                 model: root.state.batteries || []
                 delegate: SettingCard {
+                    id: batteryCard
                     required property var modelData
                     Layout.fillWidth: true
-                    TypeText { text: modelData.name + " / " + modelData.capacity + "%"; font.family: Theme.display; font.pixelSize: Theme.title; Layout.fillWidth: true }
-                    TypeText { text: modelData.state + " · " + modelData.health; color: Theme.muted; Layout.fillWidth: true }
+                    // sysfs words (Charging, Good …) in the user's language; "Good" and "Unknown" say nothing
+                    function word(prefix, value) {
+                        if (!value) return "";
+                        const t = Theme.text(prefix + value);
+                        return t === prefix + value ? value : t;
+                    }
+                    readonly property string stateLine: [word("batteryState_", modelData.state), word("batteryHealth_", modelData.health)].filter(x => x.length).join(" · ")
+                    TypeText {
+                        text: ((root.state.batteries || []).length > 1 ? modelData.name : Theme.text("batteryName")) + " / " + modelData.capacity + "%"
+                        font.family: Theme.display; font.pixelSize: Theme.title; Layout.fillWidth: true
+                    }
+                    TypeText { visible: text.length > 0; text: batteryCard.stateLine; color: Theme.muted; Layout.fillWidth: true }
                     TypeText { visible: !!modelData.cycles; text: Theme.text("batteryCycles") + ": " + modelData.cycles; font.pixelSize: Theme.small; Layout.fillWidth: true }
                 }
             }
@@ -840,6 +854,33 @@ Item {
                     }
                 }
             }
+            // a key pressed in the pocket must not light the screen: only Alt by default
+            // (titan-gestured holds the keyboard and reads wake_keys from power.toml)
+            SectionLabel {
+                visible: wakeKeysRow.visible
+                text: Theme.text("wakeKeys"); Layout.fillWidth: true; Layout.topMargin: 5
+            }
+            Flow {
+                id: wakeKeysRow
+                visible: !!(Shell.device.keyboard && Shell.device.keyboard.physical)
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: ["alt", "any", "power"]
+                    delegate: ControlButton {
+                        required property string modelData
+                        objectName: "wake-keys-" + modelData
+                        text: Theme.text("wakeKeys_" + modelData)
+                        selected: Shell.powerManager.wakeKeys === modelData
+                        onClicked: Shell.powerManager.setWakeKeys(modelData)
+                    }
+                }
+            }
+            TypeText {
+                visible: wakeKeysRow.visible
+                text: Theme.text("wakeKeysHint_" + Shell.powerManager.wakeKeys)
+                color: Theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true
+            }
             SectionLabel { text: Theme.text("lockAfter"); Layout.fillWidth: true; Layout.topMargin: 5 }
             Flow {
                 Layout.fillWidth: true
@@ -930,15 +971,22 @@ Item {
                 delegate: SettingCard {
                     required property var modelData
                     Layout.fillWidth: true
-                    TypeText { text: modelData.path; font.family: Theme.mono; Layout.fillWidth: true }
-                    TypeText { text: (modelData.free / 1073741824).toFixed(1) + " / " + (modelData.total / 1073741824).toFixed(1) + " GiB · " + Theme.text("freeSpace") + " · " + modelData.type; color: Theme.muted; font.pixelSize: Theme.small; Layout.fillWidth: true }
+                    TypeText {
+                        text: modelData.internal ? Theme.text("internalStorage") : (modelData.name || modelData.path)
+                        font.family: Theme.display; font.pixelSize: Theme.title; Layout.fillWidth: true; elide: Text.ElideRight
+                    }
+                    TypeText {
+                        text: Theme.text("storageFree").arg((modelData.free / 1e9).toFixed(1)).arg((modelData.total / 1e9).toFixed(1))
+                              + (modelData.internal ? "" : " · " + modelData.path)
+                        color: Theme.muted; font.pixelSize: Theme.small; Layout.fillWidth: true; elide: Text.ElideMiddle
+                    }
                     Rectangle {
                         Layout.fillWidth: true
                         height: 3
                         color: Theme.line
                         Rectangle { width: parent.width * (1 - modelData.free / modelData.total); height: parent.height; color: Theme.accent }
                     }
-                    ControlButton { text: Theme.text("open"); Layout.fillWidth: true; onClicked: { Shell.browse(modelData.path); Shell.openTask("files"); } }
+                    ControlButton { text: Theme.text("open"); Layout.fillWidth: true; onClicked: { Shell.browse(modelData.internal ? "~" : modelData.path); Shell.openTask("files"); } }
                 }
             }
         }
@@ -947,21 +995,27 @@ Item {
         id: defaultsPage
         ColumnLayout {
             spacing: 10
-            TypeText { text: Theme.text("defaultsScope"); wrapMode: Text.Wrap; font.pixelSize: Theme.small; color: Theme.muted; Layout.fillWidth: true }
+            TypeText { visible: !Shell.deviceSession; text: Theme.text("defaultsScope"); wrapMode: Text.Wrap; font.pixelSize: Theme.small; color: Theme.muted; Layout.fillWidth: true }
             Repeater {
                 model: root.state.types || []
                 delegate: SettingCard {
                     required property var modelData
                     Layout.fillWidth: true
                     TypeText { text: Theme.text(modelData.label); font.bold: true; Layout.fillWidth: true }
-                    TypeText { text: modelData.mime; font.family: Theme.mono; color: Theme.muted; font.pixelSize: Theme.small; Layout.fillWidth: true }
                     SettingChoice {
+                        visible: modelData.apps.length > 0
                         Layout.fillWidth: true
+                        displayText: currentIndex < 0 ? Theme.text("notChosen") : currentText
                         model: modelData.apps
                         textRole: "name"; valueRole: "id"
                         currentIndex: modelData.apps.findIndex(a => a.id === modelData.current)
                         enabled: modelData.apps.length > 0 && !service.busy
                         onActivated: root.action("defaultApp", {id: currentValue, mime: modelData.mime})
+                    }
+                    TypeText {
+                        visible: modelData.apps.length === 0
+                        text: Theme.text("noAppsForType")
+                        color: Theme.muted; font.pixelSize: Theme.small; wrapMode: Text.Wrap; Layout.fillWidth: true
                     }
                 }
             }

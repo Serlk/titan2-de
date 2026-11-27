@@ -88,7 +88,30 @@ void AutoLight::setEnabled(bool on) { if (m_enabled != on) { m_enabled = on; upd
 void AutoLight::setPaused(bool paused) { if (m_paused != paused) { m_paused = paused; update(); } }
 
 void AutoLight::setWanted(bool on) { if (m_wanted != on) { m_wanted = on; update(); } }
-void AutoLight::update() { claim(((m_enabled && available()) || m_wanted) && !m_paused); }
+void AutoLight::update() { claim(((m_enabled && available()) || m_wanted) && !m_paused && !m_dark); }
+
+void AutoLight::setDark(bool dark) {
+  if (m_dark == dark || !available()) return;
+  m_dark = dark;
+  if (dark) {
+    m_beforeDark = brightness();
+    m_ramp.stop();
+    update();
+    writeRaw(0);
+    return;
+  }
+  if (m_beforeDark >= 0) setBrightness(m_beforeDark);
+  m_beforeDark = -1;
+  m_current.reset();          // the regulator starts again from what is on the screen
+  update();
+}
+bool AutoLight::writeRaw(int raw) {
+  if (m_direct) {
+    QFile f(m_device + "/brightness");
+    if (f.open(QIODevice::WriteOnly) && f.write(QByteArray::number(raw)) > 0) return true;
+  }
+  return QProcess::startDetached("brightnessctl", {"-q", "-c", "backlight", "set", QString::number(raw)});
+}
 
 void AutoLight::claim(bool on) {
   if (!on) m_ramp.stop();

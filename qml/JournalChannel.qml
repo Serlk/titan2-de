@@ -38,10 +38,8 @@ Item {
                 height: Math.max(Theme.touchTarget, noticeColumn.implicitHeight + 14)
                 selected: !modelData.read
                 onClicked: {
-                    const actions = modelData.actions || [];
-                    const preferred = actions.find(a => a.id === "default") || actions[0];
-                    if (preferred) Shell.notifications.invoke(modelData.id, preferred.id);
-                    else Shell.notifications.dismiss(modelData.id);
+                    // only the default action: another one (Decline, Mark read) is a button's, not a tap's
+                    if (!Shell.activateNotification(modelData.id)) Shell.notifications.dismiss(modelData.id);
                 }
                 onPressAndHold: Shell.notifications.dismiss(modelData.id)
                 contentItem: ColumnLayout {

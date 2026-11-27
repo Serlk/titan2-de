@@ -156,7 +156,7 @@ FocusScope {
                             ControlButton {
                                 objectName: "alarmToggle-" + row.index
                                 Layout.preferredWidth: 64
-                                text: row.modelData.enabled ? "ON" : "OFF"
+                                text: Theme.text(row.modelData.enabled ? "on" : "off")
                                 selected: row.modelData.enabled
                                 onClicked: root.clock.updateAlarm(row.modelData.id, {enabled: !row.modelData.enabled})
                             }

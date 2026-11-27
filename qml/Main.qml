@@ -37,6 +37,8 @@ ApplicationWindow {
         }
         if (Shell.page === "messages" && pageLoader.item && pageLoader.item.back())
             return;
+        if (Shell.page === "phone" && pageLoader.item && pageLoader.item.back && pageLoader.item.back())
+            return;
         if (powerMenu.opened) {
             powerMenu.close();
             return;
@@ -673,15 +675,17 @@ ApplicationWindow {
             Repeater {
                 model: powerMenu.power.pending.length ? [] : [
                     {id: "lock", title: "lockScreen"}, {id: "screen", title: "screenOff"},
+                    {id: "screenshot", title: "cmdScreenshot", shot: true},
                     {id: "reboot", title: "powerRestart", device: true}, {id: "poweroff", title: "powerOff", device: true}]
                 delegate: ControlButton {
                     required property var modelData
                     objectName: "power-" + modelData.id
-                    visible: !modelData.device || powerMenu.power.device
+                    visible: (!modelData.device || powerMenu.power.device) && (!modelData.shot || Shell.sessionMode)
                     text: Theme.text(modelData.title)
                     width: parent.width
                     destructive: modelData.device === true
                     onClicked: {
+                        if (modelData.shot) { powerMenu.close(); Shell.screenshotFromMenu(); return; }
                         powerMenu.power.choose(modelData.id);
                         if (!modelData.device) powerMenu.close();
                     }
@@ -800,6 +804,32 @@ ApplicationWindow {
 
     // A call in progress: answer/decline when ringing, then keypad, speaker, hang up.
     // ◁ hides it (the Phone page brings it back); it closes by itself when the call ends.
+    // A call held to the ear (Shell.proximityNear): black over everything, every touch taken —
+    // the cheek must not hang up or mute; the backlight is off meanwhile (Power)
+    Popup {
+        id: proximityCover
+        objectName: "proximityCover"
+        parent: Overlay.overlay
+        x: 0; y: 0
+        width: parent ? parent.width : 0
+        height: parent ? parent.height : 0
+        z: 10000
+        modal: true
+        dim: false
+        padding: 0
+        closePolicy: Popup.NoAutoClose
+        visible: Shell.proximityNear
+        focus: true
+        background: Rectangle { color: "black" }
+        contentItem: MouseArea {
+            focus: true
+            acceptedButtons: Qt.AllButtons
+            hoverEnabled: true
+            onWheel: wheel => wheel.accepted = true
+            Keys.onPressed: event => event.accepted = true
+        }
+    }
+
     // Two SIMs, one radio (DSDS): the SIM of the call is named large; a call ringing on the other
     // SIM (or waiting on this one) is a second-line banner, never a second full screen; a call
     // the plugin refused meanwhile is a quiet notice (modemmanager-frontend.md §4.2, §4.3).

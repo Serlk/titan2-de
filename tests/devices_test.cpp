@@ -44,6 +44,21 @@ private Q_SLOTS:
     const auto audio = Devices::parseAudio(R"([{"name":"speaker","volume":{"left":{"value":32768},"right":{"value":65536}},"mute":false}])", "speaker");
     QCOMPARE(audio.size(), 1); QCOMPARE(audio[0].toMap()["volume"].toInt(), 75);
     QVERIFY(audio[0].toMap()["default"].toBool());
+    const auto sources = Devices::parseAudio(R"([{"name":"out.monitor","properties":{"device.class":"monitor"}},
+                                                 {"name":"mic","properties":{"device.class":"sound"}}])", "mic");
+    QCOMPARE(sources.size(), 1); QCOMPARE(sources[0].toMap()["name"].toString(), "mic");
+    auto mount = [](const QString &path, const QString &device, const QString &type) {
+      return QVariantMap{{"path", path}, {"device", device}, {"type", type}, {"total", 1e9}, {"free", 5e8}};
+    };
+    const auto volumes = Devices::userVolumes({mount("/run", "tmpfs", "tmpfs"), mount("/boot", "/dev/sda1", "vfat"),
+                                               mount("/home", "/dev/sda2", "btrfs"), mount("/", "/dev/sda2", "btrfs"),
+                                               mount("/vendor", "/dev/sda5", "ext4"), mount("/run/media/u/CARD", "/dev/mmcblk1p1", "exfat"),
+                                               mount("/mnt/data", "/dev/sdb1", "ext4")});
+    QCOMPARE(volumes.size(), 3);
+    QCOMPARE(volumes[0].toMap()["path"].toString(), "/");
+    QVERIFY(volumes[0].toMap()["internal"].toBool());
+    QCOMPARE(volumes[1].toMap()["path"].toString(), "/run/media/u/CARD");
+    QCOMPARE(volumes[2].toMap()["path"].toString(), "/mnt/data");
   }
   void dualSimTopology() {
     DBusObjects tree;

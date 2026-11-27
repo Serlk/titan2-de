@@ -18,6 +18,9 @@ class Power : public QObject {
   Q_OBJECT
   Q_PROPERTY(int screenOff READ screenOff NOTIFY changed)
   Q_PROPERTY(int lockAfter READ lockAfter NOTIFY changed)
+  // which keys of a physical keyboard wake a dark screen (power.toml wake_keys, read by
+  // titan-gestured, which holds the keyboard): alt | any | power (the power button only)
+  Q_PROPERTY(QString wakeKeys READ wakeKeys NOTIFY changed)
   Q_PROPERTY(QString protection READ protection NOTIFY changed)
   // the old scrypt PIN is still there: the PIN must be set again, through PAM (LOCK-AUTH-spec §2)
   Q_PROPERTY(bool legacyPin READ legacyPin NOTIFY changed)
@@ -52,6 +55,7 @@ public:
   bool device() const { return m_device; }
   int screenOff() const { return m_screenOff; }
   int lockAfter() const { return m_lockAfter; }
+  QString wakeKeys() const { return m_wakeKeys; }
   QString protection() const { return m_protection; }
   bool legacyPin() const { return m_legacyPin; }
   bool screenOn() const { return !m_blanked; }
@@ -73,11 +77,13 @@ public:
   void chooseBrightness(int percent) { if (m_autoBrightness) m_autoLight.userSet(percent); }
   // the light sensor is also wanted by the adaptive "Sunlight" look (lightLevel follows)
   void setLightWanted(bool on) { m_autoLight.setWanted(on); }
+  void setProximityDark(bool dark) { m_autoLight.setDark(dark); }
   static bool locked();
   static QString lockProgram();
 
   Q_INVOKABLE void setScreenOff(int seconds);   // 0: never
   Q_INVOKABLE void setLockAfter(int seconds);   // -1: never, 0: with the screen
+  Q_INVOKABLE void setWakeKeys(const QString &keys);   // alt | any | power
   // The PIN is the account password made of digits; nothing secret is kept here or in lock.toml.
   // changePin: pam_chauthtok (service passwd) from the current password / PIN to the new PIN,
   // then the lock asks for the PIN. usePassword: the lock asks for the account password (letters)
@@ -119,7 +125,7 @@ private:
   QFileSystemWatcher m_watcher;
   QTimer m_countdown;
   int m_screenOff = 120, m_lockAfter = 0, m_remaining = 0;
-  QString m_protection = "none", m_pending;
+  QString m_protection = "none", m_pending, m_wakeKeys = "alt";
   bool m_legacyPin = false, m_protectionBusy = false;
   QString m_protectionMessage, m_protectionDetail;
   bool m_russian = false;

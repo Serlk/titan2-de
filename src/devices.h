@@ -73,6 +73,10 @@ public:
   Q_INVOKABLE void inspectProfile(const QString &uuid);
   static QList<QStringList> parseRows(const QByteArray &text);
   static QVariantList parseAudio(const QByteArray &text, const QString &defaultName);
+  // the mounts a user has use for: the system's root (the phone's memory), and separate devices
+  // under /home, /media, /run/media, /mnt (a card, a flash drive) — not tmpfs, /boot, a second
+  // btrfs subvolume of the same device or a vendor partition. Rows: {path, device, type, …}
+  static QVariantList userVolumes(const QVariantList &mounts);
   static QVariantMap decodeMobile(const DBusObjects &tree);
   static bool validSecret(const QString &value);
 private Q_SLOTS:

@@ -27,6 +27,34 @@ GlitchPopup {
         open();
     }
     function change(key, value) { let copy = Object.assign({}, values); copy[key] = value; values = copy; }
+    // the text fields in order; a physical keyboard types at once (focus on the first empty one),
+    // ↵ goes to the next empty one and submits from the last
+    function inputs() {
+        let out = [];
+        for (let i = 0; i < fieldRepeater.count; ++i) {
+            const row = fieldRepeater.itemAt(i);
+            if (row && row.input.visible) out.push(row.input);
+        }
+        return out;
+    }
+    function focusFrom(index) {
+        const list = inputs();
+        for (let i = Math.max(0, index); i < list.length; ++i)
+            if (list[i].text.length === 0) { list[i].forceActiveFocus(); return true; }
+        return false;
+    }
+    function advance(input) {
+        const list = inputs();
+        if (!focusFrom(list.indexOf(input) + 1) && !Shell.devices.busy) submitted(values);
+    }
+    function reveal(item) {
+        const flick = scroll.contentItem;
+        if (!flick || flick.contentY === undefined) return;
+        const y = item.mapToItem(fieldsColumn, 0, 0).y;
+        if (y < flick.contentY) flick.contentY = y;
+        else if (y + item.height > flick.contentY + flick.height) flick.contentY = y + item.height - flick.height;
+    }
+    onOpened: Qt.callLater(() => { if (!focusFrom(0)) { const list = inputs(); if (list.length) list[0].forceActiveFocus(); } })
     width: Math.min(520, (parent ? parent.width : 520) - 8)
     height: Math.min(parent.height, form.implicitHeight + 32)
     anchors.centerIn: parent
@@ -67,9 +95,11 @@ GlitchPopup {
                     Layout.fillWidth: true
                 }
                 Repeater {
+                    id: fieldRepeater
                     model: dialog.fields
                     delegate: ColumnLayout {
                         required property var modelData
+                        property alias input: textInput
                         Layout.fillWidth: true
                         spacing: 4
                         TypeText {
@@ -78,7 +108,10 @@ GlitchPopup {
                             Layout.fillWidth: true
                         }
                         SettingInput {
+                            id: textInput
                             objectName: "setting-input-" + modelData.key
+                            onAccepted: dialog.advance(textInput)
+                            onActiveFocusChanged: if (activeFocus) dialog.reveal(textInput)
                             visible: !modelData.kind || modelData.kind === "text"
                             Layout.fillWidth: true
                             text: modelData.value === undefined ? "" : String(modelData.value)

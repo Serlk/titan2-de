@@ -2,6 +2,7 @@
 // treatment; the adaptive rules. Everything runs in temporary XDG directories.
 #include <QSignalSpy>
 #include "looks.h"
+#include "notifications.h"
 #include "shell.h"
 #include "sun.h"
 #include "wallpaper.h"
@@ -28,8 +29,14 @@ class LooksTest : public QObject {
     image.save(path);
     return path;
   }
+  // titan's TOML files follow XDG_CONFIG_HOME, not QStandardPaths' test mode: a folder of their own
+  QTemporaryDir isolated;
 private Q_SLOTS:
-  void initTestCase() { QStandardPaths::setTestModeEnabled(true); }
+  void initTestCase() {
+    QStandardPaths::setTestModeEnabled(true);
+    qputenv("XDG_CONFIG_HOME", isolated.filePath("config").toUtf8());
+    qputenv("XDG_DATA_HOME", isolated.filePath("data").toUtf8());
+  }
   void init() {
     // each test starts from a clean profile
     for (auto location : {QStandardPaths::AppConfigLocation, QStandardPaths::AppDataLocation, QStandardPaths::CacheLocation})
@@ -340,6 +347,30 @@ private Q_SLOTS:
       QVERIFY(!held["charging"].toBool());
       QVERIFY(!held["fast"].toBool());
       QCOMPARE(held["minutesToFull"].toInt(), -1);
+    }
+    // low battery: one notification at 15 %, replaced at 5 % (critical), gone when charging
+    {
+      put("charger/online", "0\n"); put("battery/status", "Discharging\n"); put("battery/capacity", "30\n");
+      Shell s;
+      auto *n = qobject_cast<Notifications *>(s.notifications());
+      auto reread = [&s] { s.setActive(false); s.setActive(true); };
+      auto warnings = [n] {
+        QVariantList out;
+        for (const auto &v : n->history()) if (v.toMap()["active"].toBool()) out << v;
+        return out;
+      };
+      reread();
+      QVERIFY(warnings().isEmpty());
+      put("battery/capacity", "14\n"); reread();
+      QCOMPARE(warnings().size(), 1);
+      QVERIFY(warnings()[0].toMap()["summary"].toString().contains("14"));
+      put("battery/capacity", "12\n"); reread();
+      QCOMPARE(warnings().size(), 1);               // not again on every percent
+      put("battery/capacity", "5\n"); reread();
+      QCOMPARE(warnings().size(), 1);               // the same notification, now critical
+      QVERIFY(warnings()[0].toMap()["summary"].toString().contains("5"));
+      put("charger/online", "1\n"); put("battery/status", "Charging\n"); reread();
+      QVERIFY(warnings().isEmpty());
     }
     qunsetenv("FIELD_SIGNAL_POWER_SUPPLY");
   }

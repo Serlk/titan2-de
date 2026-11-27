@@ -149,7 +149,9 @@ uint Notifications::Notify(const QString &appName, uint replacesId, const QStrin
                                {"time", QDateTime::currentDateTime().toString("HH:mm")}, {"active", true}, {"read", false}, {"actions", buttons},
                                {"image", imageOf(appIcon, hints)},
                                {"favorite", hints.value("x-field-signal-favorite").toBool()},
-                               {"replyPlaceholder", replyHint}});
+                               {"replyPlaceholder", replyHint},
+                               // the sender's desktop file id (the spec's hint): its window is raised on a tap
+                               {"desktopEntry", hints.value("desktop-entry").toString().left(256)}});
   while (m_history.size() > 100) {
     const auto oldId = m_history.last().toMap()["id"].toUInt();
     close(oldId, 1); m_history.removeLast(); m_owners.remove(oldId);
@@ -246,6 +248,11 @@ void Notifications::load() {
   if (!m_history.isEmpty()) Q_EMIT changed();
 }
 
+QVariantMap Notifications::entry(uint id) const {
+  for (const auto &v : m_history)
+    if (v.toMap()["id"].toUInt() == id) return v.toMap();
+  return {};
+}
 void Notifications::invoke(uint id, const QString &action) {
   for (const auto &v : m_history) {
     const auto row = v.toMap(); if (row["id"].toUInt() != id || !row["active"].toBool()) continue;

@@ -28,8 +28,8 @@ binds the Titan keys and starts `libexec/field-signal/device-session`, which:
 
 | Key | Action |
 | --- | --- |
-| ◁ (KEY_BACK) | in an application: back to the shell; in the shell: Escape (dialog, section, search, conversation); hides the call screen |
-| □ (KEY_APPSELECT) | Home |
+| ◁ (KEY_BACK) | in an application: back inside it (titan-gestured sends the program's back key: Esc, Alt+←; without titan-gestured, back to the shell); in the shell: Escape (dialog, section, search, conversation); hides the call screen |
+| □ (KEY_APPSELECT) | press: the recents (again: back to the program); hold: home |
 | Power, press | lock and switch the screen off |
 | Power, hold (0.5 s) | power menu: lock, screen off, restart, power off (3 s countdown, cancel) |
 | Edge swipe | from a side: back; from the bottom: home; up and hold: the recents; along the bottom: the quick switch (Settings → Gestures & shade) |
@@ -217,11 +217,31 @@ kept at 720 px, eight at most) when it is left for the shell or by the quick swi
 section holds. Tap opens, a swipe sideways closes (a window may refuse: a save dialog, the card
 comes back), hold opens the menu, "Close all" below. Keys: arrows, ↵, Delete / D, ☰.
 
+Android programs (Android Translation Layer) have no title bar of their own: ◁ and the side edge
+swipe reach them as Esc, which ATL turns into Android Back when the program does not take it
+itself; hold ◁ (titan-gestured) or the card's swipe closes them. An ATL dialog is a window of its own
+(app_id `android-translation-layer`, the program's pid): it is part of the program's card, not a
+card of its own. KEY_BACK is not sent: niri's ◁ bind would take it back to the shell.
+
+□ is told apart by niri's key repeat: a bind gets no release, so the press acts at once (the
+recents), and repeats close together after the repeat delay (600 ms) are a hold (home).
+
 The quick switch is Alt+Tab: along the bottom edge to the right, two fingers to the right on the
 keys, or Ctrl+Tab, goes to the program used before; another step within 1.4 s goes further back,
 to the left comes back toward the newest. The order holds still while switching (the OSD shows it
 as a row, the one switched to lit); when the steps stop, the program chosen becomes the most
 recent. The ends hold: there is no wrapping round.
+
+## Calls and notifications
+
+During a call (not while it rings in, not on the speaker) the proximity sensor is claimed from
+iio-sensor-proxy; at the ear the backlight goes off and a black layer takes every touch and key.
+A call ringing in holds the screen on like an alarm. A tap on a notification raises its program's
+window (by `desktop-entry`, StartupWMClass or name; niri gives no program focus without an
+activation token) and sends only the default action; with neither, the program is started. A
+missed call's notification opens the call log; calling back is its button. Low battery: a
+notification at 15 % (power saver button) and a critical one at 5 %, gone when charging. The power
+menu's Screenshot captures what was on screen before the menu.
 
 ## Hotspot
 
@@ -263,6 +283,13 @@ screen, -1 never). 10 s before the screen goes off it dims to 30 % (brightnessct
 input); then niri switches the monitors off; then the lock screen. Settings → Battery & power sets
 both timeouts and the lock protection (none, PIN, password); the PIN goes to
 `field-signal-lock --set-pin` on stdin and is stored as Titan's scrypt hash, never by the shell.
+
+niri switches a dark screen on at any input, so a key pressed in a pocket would light it and type
+into the open program. While the screen is dark, titan-gestured takes every key of titan-keyboard
+(`passthrough`) and passes none on; only the keys chosen in **Settings → Battery & power → Wake the
+screen with** wake it: Alt (default), any key (not typed), or the power button only.
+`power.toml` `wake_keys = "alt" | "any" | "power"`. This holds while Titan input holds the keyboard
+(F8); without it niri gets the raw keyboard.
 
 ## Notifications
 

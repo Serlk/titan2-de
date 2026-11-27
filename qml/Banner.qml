@@ -51,8 +51,7 @@ Window {
         TapHandler {
             onTapped: {
                 const n = banner.shown;
-                const preferred = (n.actions || []).find(a => a.id === "default");
-                if (preferred) Shell.notifications.invoke(n.id, preferred.id);
+                if (Shell.activateNotification(n.id)) {}
                 else if (n.image) Qt.openUrlExternally(n.image);
                 else Shell.shadeOpen = true;
                 Shell.notifications.hideBanner();

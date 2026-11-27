@@ -37,6 +37,9 @@ private:
   void consume(const QJsonObject &event);
   void action(const QString &name, qulonglong id);
   QString taskId(qulonglong id) const;
+  // a window that is part of another one: an Android program's dialog (ATL opens it as a window of
+  // its own, app_id "android-translation-layer", the program's pid) belongs to the program's window
+  qulonglong owner(qulonglong id) const;
   std::optional<qulonglong> nativeId(const QString &task) const;
   QLocalSocket m_stream;
   QTimer m_retry, m_handshake;

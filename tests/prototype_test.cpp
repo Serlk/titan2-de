@@ -2,6 +2,7 @@
 #include "chrome.h"
 #include "keyboard.h"
 #include "phone/history.h"
+#include "phone/contacts.h"
 #include "shell.h"
 #include "tomlfile.h"
 #include <QLocalSocket>
@@ -487,17 +488,34 @@ private Q_SLOTS:
     QVERIFY(QTest::qWaitForWindowExposed(w));
     auto *root = findVisual(w->contentItem(), "settingsRoot");
     QVERIFY(root);
-    for (const auto &section : {"network", "hotspot", "mobile", "vpn", "bluetooth", "audio", "display", "appearance", "power", "locale", "notifications", "defaults", "storage", "session"}) {
-      QVERIFY(QMetaObject::invokeMethod(root, "navigate", Q_ARG(QVariant, section)));
-      QTest::qWait(80);
-      if (const auto capture = qEnvironmentVariable("FIELD_SIGNAL_SETTINGS_CAPTURE_DIR"); !capture.isEmpty() && QString(section) == "hotspot") {
-        QDir().mkpath(capture); QTest::qWait(200); QVERIFY(w->grabWindow().save(capture + "/hotspot.png"));
+    // both languages: an English string left untranslated or cut off shows on the English sheet
+    for (const QString language : {"ru", "en"}) {
+      s.setLanguage(language);
+      for (const auto &section : {"network", "hotspot", "mobile", "vpn", "bluetooth", "audio", "display", "appearance", "power", "locale", "notifications", "defaults", "storage", "session"}) {
+        QVERIFY(QMetaObject::invokeMethod(root, "navigate", Q_ARG(QVariant, section)));
+        QTest::qWait(80);
+        if (const auto capture = qEnvironmentVariable("FIELD_SIGNAL_SETTINGS_CAPTURE_DIR"); !capture.isEmpty()) {
+          QDir().mkpath(capture); QTest::qWait(200);
+          QVERIFY(w->grabWindow().save(capture + "/settings-" + section + "-" + language + ".png"));
+          // and the end of a long section
+          if (auto *scroll = findVisual(w->contentItem(), "deviceScroll"); scroll && scroll->isVisible()) {
+            auto *flick = scroll->property("contentItem").value<QQuickItem *>();
+            const auto bottom = flick ? flick->property("contentHeight").toReal() - flick->height() : 0;
+            if (bottom > 0) {
+              flick->setProperty("contentY", bottom);
+              QTest::qWait(150);
+              QVERIFY(w->grabWindow().save(capture + "/settings-" + section + "-" + language + "-end.png"));
+              flick->setProperty("contentY", 0);
+            }
+          }
+        }
+        QCOMPARE(root->property("section").toString(), section);
+        QTest::keyClick(w, Qt::Key_Escape);
+        QCOMPARE(s.page(), "settings");
+        QVERIFY(root->property("section").toString().isEmpty());
       }
-      QCOMPARE(root->property("section").toString(), section);
-      QTest::keyClick(w, Qt::Key_Escape);
-      QCOMPARE(s.page(), "settings");
-      QVERIFY(root->property("section").toString().isEmpty());
     }
+    s.setLanguage("ru");
     // Connected applications must have the full remaining window area after a
     // compositor-owned panel reserves the top edge; no duplicate header.
     s.attachPanel(); w->resize(720, 660);
@@ -618,6 +636,41 @@ private Q_SLOTS:
     QTRY_COMPARE(findVisual(w->contentItem(), "callLog")->property("count").toInt(), 1);
     QCOMPARE(history->missed(), 0);                          // the log tab marks them seen
     capture("phone-log-480-ru");
+    // held, a call in the log: save its number as a contact, then edit, then delete it
+    auto *contacts = qobject_cast<phone::Contacts *>(s.contacts()); QVERIFY(contacts);
+    auto holdFirst = [&] {
+      QQuickItem *row = nullptr;
+      QVERIFY(QMetaObject::invokeMethod(findVisual(w->contentItem(), "callLog"), "itemAtIndex", Q_RETURN_ARG(QQuickItem *, row), Q_ARG(int, 0)));
+      QVERIFY(row);
+      QVERIFY(QMetaObject::invokeMethod(row, "pressAndHold"));
+    };
+    holdFirst();
+    auto *logMenu = w->findChild<QObject *>("callLogMenu"); QVERIFY(logMenu);
+    QTRY_VERIFY(logMenu->property("opened").toBool());
+    QVERIFY(QMetaObject::invokeMethod(findVisual(w->contentItem(), "callLogSave"), "clicked"));
+    auto *editor = w->findChild<QObject *>("contactEditor"); QVERIFY(editor);
+    QTRY_VERIFY(editor->property("opened").toBool());
+    QCOMPARE(findVisual(w->contentItem(), "contactNumber")->property("text").toString(), "+70000000002");
+    findVisual(w->contentItem(), "contactName")->setProperty("text", "Анна");
+    QVERIFY(QMetaObject::invokeMethod(findVisual(w->contentItem(), "contactSave"), "clicked"));
+    QTRY_VERIFY(!editor->property("opened").toBool());
+    QTRY_COMPARE(contacts->nameFor("+70000000002"), "Анна");
+    holdFirst();
+    QTRY_VERIFY(logMenu->property("opened").toBool());
+    s.goBack();                                             // ◁ closes the menu, stays in the phone
+    QTRY_VERIFY(!logMenu->property("opened").toBool());
+    QCOMPARE(s.page(), "phone");
+    holdFirst();
+    QTRY_VERIFY(logMenu->property("opened").toBool());
+    QVERIFY(QMetaObject::invokeMethod(findVisual(w->contentItem(), "callLogSave"), "clicked"));   // now "edit"
+    QTRY_VERIFY(editor->property("opened").toBool());
+    QCOMPARE(findVisual(w->contentItem(), "contactName")->property("text").toString(), "Анна");
+    auto *remove = findVisual(w->contentItem(), "contactDelete");
+    QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));  // the first press only asks
+    QVERIFY(editor->property("opened").toBool());
+    QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
+    QTRY_VERIFY(!editor->property("opened").toBool());
+    QTRY_COMPARE(contacts->nameFor("+70000000002"), "+70000000002");
     s.openTask("messages");
     QTRY_COMPARE(findVisual(w->contentItem(), "threads")->property("count").toInt(), 1);
     capture("messages-threads-480-ru");
@@ -1286,6 +1339,15 @@ private Q_SLOTS:
     QVERIFY(s.navigationBlocked());
     auto *password = findVisual(w->contentItem(), "setting-input-password"); QVERIFY(password);
     QCOMPARE(password->property("echoMode").toInt(), 2); // TextInput.Password
+    // a physical keyboard types at once: the first empty field has the focus, ↵ submits from it
+    QTRY_VERIFY(password->property("activeFocus").toBool());
+    QTest::keyClick(w, Qt::Key_A); QTest::keyClick(w, Qt::Key_B);
+    QCOMPARE(editor->property("values").toMap()["password"].toString(), "ab");
+    QTest::keyClick(w, Qt::Key_Return);
+    QCOMPARE(devices->message(), "settingsInvalidInput");   // too short for WPA: refused before any call
+    devices->clearMessage();
+    password->setProperty("text", "");
+    QVERIFY(QMetaObject::invokeMethod(editor, "change", Q_ARG(QVariant, "password"), Q_ARG(QVariant, "")));
     // Invalid input stays in the form with a readable error and no host action.
     auto *submit = findVisual(w->contentItem(), "settingsSubmit"); QVERIFY(submit);
     QVERIFY(QMetaObject::invokeMethod(submit, "clicked"));

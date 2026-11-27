@@ -34,6 +34,9 @@ public:
   void setEnabled(bool on);             // display.toml auto_brightness
   void setPaused(bool paused);          // the screen is off or dimmed
   void setWanted(bool on);              // someone else reads the light (the adaptive look)
+  // a call held to the ear (the proximity sensor): the backlight off, the level kept to come back to
+  void setDark(bool dark);
+  bool dark() const { return m_dark; }
   void setOffset(int offset) { m_offset = clampOffset(offset); }
   int offset() const { return m_offset; }
   bool available() const { return m_backlightMax > 0; }
@@ -58,7 +61,9 @@ private:
   QString m_device;
   int m_backlightMax = 0;
   bool m_direct = false;
-  bool m_enabled = false, m_paused = true, m_claimed = false, m_sensor = false, m_wanted = false;
+  bool m_enabled = false, m_paused = true, m_claimed = false, m_sensor = false, m_wanted = false, m_dark = false;
+  double m_beforeDark = -1;
+  bool writeRaw(int raw);
   int m_offset = 0;
   Hysteresis m_hysteresis;
   std::optional<double> m_lux, m_want, m_current;

@@ -66,6 +66,7 @@ Q_SIGNALS:
   void preferencesChanged();
   void showCall();
   void openThread(const QString &number);
+  void openLog();                     // a missed call's notification tapped: the call log
   // the user picks the SIM: kind "call" or "sms" (text: the message waiting for it)
   void chooseSim(const QString &kind, const QString &number, const QString &text);
 

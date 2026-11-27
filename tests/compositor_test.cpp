@@ -1,4 +1,5 @@
 #include "control.h"
+#include "notifications.h"
 #include "shell.h"
 #include <QCoreApplication>
 #include <QDir>
@@ -155,6 +156,110 @@ private Q_SLOTS:
     QTRY_COMPARE(shell.compositorState(), "disconnected");
     QVERIFY(shell.windowTasks().isEmpty());
   }
+  // An Android program (ATL): its dialog is a window of its own with the program's pid, part of
+  // the program's card; ◁ in a program goes to titan-gestured, which sends the program's back key.
+  void androidDialogAndBack() {
+    QTemporaryDir directory;
+    FakeNiri fake(directory.filePath("niri.sock"));
+    Shell shell;
+    QVERIFY(shell.titan()->listen(directory.filePath("titan.sock")));
+    shell.connectCompositor(fake.server.fullServerName());
+    QTRY_COMPARE(fake.streams, 1);
+    auto app = FakeNiri::window(3, "F-Droid", false, false);
+    app["app_id"] = "org.fdroid.fdroid";
+    app["pid"] = 77;
+    auto dialog = FakeNiri::window(4, "android-translation-layer", false, true);
+    dialog["app_id"] = "android-translation-layer";
+    dialog["pid"] = 77;
+    auto lone = FakeNiri::window(5, "android-translation-layer");   // no window of its program
+    lone["app_id"] = "android-translation-layer";
+    lone["pid"] = 78;
+    fake.send({{"WindowsChanged", QJsonObject{{"windows", QJsonArray{FakeNiri::window(9, "Shell", true), app, dialog, lone}}}}});
+    QTRY_COMPARE(shell.compositorState(), "connected");
+    QCOMPARE(shell.windowTasks().size(), 2);
+    const auto program = shell.windowTasks()[0].toMap();
+    QCOMPARE(program["appId"].toString(), "org.fdroid.fdroid");
+    QVERIFY(program["focused"].toBool());                          // the dialog's focus is the program's
+    QCOMPARE(shell.sessionStatus()["focusedTask"].toString(), program["id"].toString());
+    // ◁ without titan-gestured: back to the shell
+    shell.goBack();
+    QTRY_VERIFY(!fake.actions.isEmpty());
+    QCOMPARE(fake.actions.last()["Action"].toObject()["FocusWindow"].toObject()["id"].toInt(), 9);
+    fake.actions.clear();
+    // with it: the back goes to the program, through titan-gestured's keys
+    QByteArray got;
+    QLocalSocket gestured;
+    connect(&gestured, &QLocalSocket::readyRead, &gestured, [&] { got += gestured.readAll(); });
+    gestured.connectToServer(directory.filePath("titan.sock"));
+    QVERIFY(gestured.waitForConnected(2000));
+    gestured.write("{\"appBack\":true}\n");
+    QTRY_VERIFY(shell.titan()->state().value("appBack").toBool());
+    shell.goBack();
+    QTRY_VERIFY(got.contains(R"({"event":"back"})"));
+    QTest::qWait(50);
+    QVERIFY(fake.actions.isEmpty());                               // the shell does not take the focus
+    gestured.disconnect();
+    gestured.abort();
+  }
+
+  // A tap on a notification raises its program's window (the shell does: the program has no
+  // activation token), sends the default action and nothing else.
+  void notificationRaisesItsWindow() {
+    QTemporaryDir directory;
+    FakeNiri fake(directory.filePath("niri.sock"));
+    Shell shell;
+    shell.connectCompositor(fake.server.fullServerName());
+    QTRY_COMPARE(fake.streams, 1);
+    auto chat = FakeNiri::window(6, "Telegram");
+    chat["app_id"] = "org.telegram.desktop";
+    fake.send({{"WindowsChanged", QJsonObject{{"windows", QJsonArray{FakeNiri::window(9, "Shell", true, true), chat}}}}});
+    QTRY_COMPARE(shell.windowTasks().size(), 1);
+    auto *n = qobject_cast<Notifications *>(shell.notifications());
+    QSignalSpy invoked(n, &Notifications::ActionInvoked);
+    const uint id = n->Notify("Telegram", 0, {}, "Ann", "hi", {"default", "Open", "read", "Mark read"},
+                              {{"desktop-entry", "org.telegram.desktop"}}, 0);
+    QVERIFY(shell.activateNotification(id));
+    QCOMPARE(invoked.count(), 1);
+    QCOMPARE(invoked[0][1].toString(), "default");
+    QTRY_VERIFY(!fake.actions.isEmpty());
+    QCOMPARE(fake.actions.last()["Action"].toObject()["FocusWindow"].toObject()["id"].toInt(), 6);
+    // no action, no window, no desktop file: nothing to open (the banner shows the shade)
+    const uint other = n->Notify("Nobody", 0, {}, "x", "y", {"read", "Mark read"}, {}, 0);
+    QVERIFY(!shell.activateNotification(other));
+    QCOMPARE(invoked.count(), 1);
+  }
+
+  // □: a press opens the recents, a second one goes back to the program; held (niri repeats the
+  // bind: the press, then after 600 ms one every 40 ms) it goes home.
+  void appSelectKey() {
+    Shell shell;
+    shell.setPage("notes");
+    shell.appSelectKey();
+    QCOMPARE(shell.page(), "tasks");
+    QTest::qWait(200);
+    shell.appSelectKey();                                          // a quick second press
+    QVERIFY(shell.page() != "tasks");
+    QTest::qWait(Shell::AppSelectNewPressMs + 100);
+    shell.appSelectKey();
+    QCOMPARE(shell.page(), "tasks");
+    QTest::qWait(600);
+    shell.appSelectKey();                                          // the first repeat: not yet decided
+    QCOMPARE(shell.page(), "tasks");
+    QTest::qWait(40);
+    shell.appSelectKey();
+    QCOMPARE(shell.page(), "home");
+    for (int i = 0; i < 5; ++i) { QTest::qWait(40); shell.appSelectKey(); }
+    QCOMPARE(shell.page(), "home");
+    // a second press 600 ms after the first is a press, a moment later
+    QTest::qWait(Shell::AppSelectNewPressMs + 100);
+    shell.appSelectKey();
+    QCOMPARE(shell.page(), "tasks");
+    QTest::qWait(600);
+    shell.appSelectKey();
+    QCOMPARE(shell.page(), "tasks");
+    QTRY_VERIFY(shell.page() != "tasks");                          // leaveOverview, not a hold
+  }
+
   void panelSubscription() {
     QTemporaryDir directory;
     Shell shell;

@@ -43,7 +43,7 @@ Shell::Shell(QObject *parent, const QString &deviceToolDirectory)
   if (ownSession())
     m_notifications.setStore(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/notifications.json");
   // the clock rings through the shell: the screen held on, a rising tone, the motor
-  m_alarms.keepScreen = [this](bool on) { m_powerManager.hold(on); };
+  m_alarms.keepScreen = [this](bool on) { m_alarmHold = on; m_powerManager.hold(m_alarmHold || m_ringHold); };
   m_alarms.text = [this](const QString &key) { return trKey(key); };
   m_alarms.sound = [this](bool on, double volume) { alarmSound(on, volume); };
   m_alarms.vibrate = [this](bool on) { if (on) m_notifications.haptics().buzz("ring"); else m_notifications.haptics().stop(); };
@@ -59,7 +59,11 @@ Shell::Shell(QObject *parent, const QString &deviceToolDirectory)
     m_appThemeTimer.start();
   }
   connect(&m_media, &Media::changed, this, &Shell::statusChanged);
-  connect(&m_powerManager, &Power::menuRequested, this, [this] { returnToShell(); Q_EMIT raiseRequested(); });
+  connect(&m_powerManager, &Power::menuRequested, this, [this] {
+    m_menuReturn = m_niri.focusedTask();     // what was on screen: the menu's screenshot is of it
+    returnToShell();
+    Q_EMIT raiseRequested();
+  });
   m_modem = std::make_unique<phone::Modems>(m_phoneEnabled);
   connect(m_modem.get(), &phone::Modems::changed, this, &Shell::statusChanged);   // the panel's signal
   m_livelyTimer.setSingleShot(true);
@@ -89,6 +93,23 @@ Shell::Shell(QObject *parent, const QString &deviceToolDirectory)
   connect(m_telephony.get(), &phone::Telephony::openThread, this, [this](const QString &number) {
     m_history->openThread(number);
     openTask("messages");
+  });
+  connect(m_modem.get(), &phone::Modems::changed, this, &Shell::updateProximity);
+  connect(m_telephony.get(), &phone::Telephony::changed, this, &Shell::updateProximity);
+  connect(m_telephony.get(), &phone::Telephony::changed, this, &Shell::updateRingHold);
+  connect(&m_proximity, &Proximity::changed, this, [this] {
+    const bool near = m_proximity.near();
+    m_powerManager.setProximityDark(near);
+    if (near && m_niri.connected() && !m_niri.shellFocused()) {   // the call screen under the cheek
+      returnToShell();
+      Q_EMIT raiseRequested();
+    }
+    Q_EMIT proximityChanged();
+  });
+  connect(m_telephony.get(), &phone::Telephony::openLog, this, [this] {
+    m_phoneTab = "log";
+    openTask("phone");
+    Q_EMIT phoneTabRequested("log");
   });
   connect(&m_powerManager, &Power::failed, this, [this](const QString &key) { notify(trKey(key)); });
   connect(&m_niri, &Niri::changed, this, &Shell::syncWindows);
@@ -229,11 +250,22 @@ Shell::Shell(QObject *parent, const QString &deviceToolDirectory)
   m_noteTimer.setSingleShot(true);
   m_noteTimer.setInterval(500);
   connect(&m_noteTimer, &QTimer::timeout, this, &Shell::flushNote);
+  m_appSelectPending.setSingleShot(true);
+  m_appSelectPending.setInterval(AppSelectRepeatMs);
+  connect(&m_appSelectPending, &QTimer::timeout, this, &Shell::appSelectTap);
   m_switchSettle.setSingleShot(true);
   m_switchSettle.setInterval(SwitchSettleMs);
   // the hotspot: the panel's mark, and a banner when it stops by itself (its VPN went down)
   connect(&m_hotspot, &Hotspot::changed, this, &Shell::statusChanged);
   connect(&m_hotspot, &Hotspot::notice, this, [this](const QString &key) { notify(trKey(key)); });
+  connect(&m_notifications, &Notifications::ActionInvoked, this, [this](uint id, const QString &action) {
+    if (id != m_batteryNotice || action != "saver") return;
+    m_batteryNotice = 0;
+    // the power section's data names the profiles it may set: read it first if it is not there
+    auto saver = [this] { m_devices.perform("powerProfile", {{"id", "power-saver"}}); };
+    if (m_devices.data().contains("power")) saver();
+    else { m_devices.refresh("power"); QTimer::singleShot(1500, this, saver); }
+  });
   connect(&m_switchSettle, &QTimer::timeout, this, [this] {
     // the switch settles: the program chosen is the most recent now
     const auto chosen = m_switchPos >= 0 && m_switchPos < m_switchOrder.size() ? m_switchOrder[m_switchPos] : QString();
@@ -753,6 +785,7 @@ void Shell::updateStatus() {
     loadTheme();
     Q_EMIT appearanceChanged();
   }
+  if (oldLevel != m_batteryLevel || oldCharging != m_charging || oldPlugged != m_plugged) checkBatteryWarning();
   if (oldLevel != m_batteryLevel || oldCharging != m_charging) { Q_EMIT statusChanged(); Q_EMIT batteryChanged(); }
   if (timeChanged) Q_EMIT clockChanged();
   if (timeChanged || m_power != oldPower) Q_EMIT statusChanged();
@@ -1146,6 +1179,80 @@ void Shell::runCommand(int index) {
     Q_EMIT settingsSearchRequested(a["search"].toString());
   }
 }
+QString Shell::windowForApp(const QString &desktopEntry, const QString &name) const {
+  // "org.telegram.desktop" is an id that ends in ".desktop" itself: both readings are tried
+  QStringList entries;
+  if (!desktopEntry.isEmpty()) entries << desktopEntry;
+  if (desktopEntry.endsWith(".desktop")) entries << desktopEntry.chopped(8);
+  QStringList wmClasses;
+  for (const auto &item : m_apps)
+    for (const auto &entry : entries)
+      if (item.toMap().value("id").toString() == "desktop:" + entry + ".desktop")
+        wmClasses << item.toMap().value("wmClass").toString();
+  for (const auto &row : windowTasks()) {
+    const auto w = row.toMap();
+    const auto appId = w.value("appId").toString();
+    if (appId.isEmpty()) continue;
+    const auto same = [&appId](const QString &other) { return !other.isEmpty() && other.compare(appId, Qt::CaseInsensitive) == 0; };
+    const bool byEntry = std::any_of(entries.begin(), entries.end(), [&](const QString &e) { return same(e) || same(e.section('.', -1)); });
+    if (byEntry || std::any_of(wmClasses.begin(), wmClasses.end(), same) || same(name) ||
+        (!name.isEmpty() && taskEntry(w.value("id").toString()).value("name").toString().compare(name, Qt::CaseInsensitive) == 0))
+      return w.value("id").toString();
+  }
+  return {};
+}
+void Shell::updateRingHold() {
+  // a call ringing in keeps the screen on (no dimming, no blanking) until it is answered or gone
+  const bool ringing = m_telephony->ringing();
+  if (ringing == m_ringHold) return;
+  m_ringHold = ringing;
+  m_powerManager.hold(m_alarmHold || m_ringHold);
+}
+void Shell::updateProximity() {
+  const auto state = m_modem->activeCall().value("stateName").toString();
+  const bool call = !state.isEmpty() && state != "ringing-in" && state != "waiting" && state != "terminated";
+  m_proximity.setWanted(m_phoneEnabled && call && !m_telephony->speaker());
+}
+void Shell::checkBatteryWarning() {
+  const int level = m_batteryLevel;
+  if (level < 0 || m_charging || m_plugged || level >= 20) {
+    m_batteryWarned = 100;
+    if (m_batteryNotice) { m_notifications.dismiss(m_batteryNotice); m_batteryNotice = 0; }
+    return;
+  }
+  const int threshold = level <= 5 ? 5 : level <= 15 ? 15 : 100;
+  if (threshold >= m_batteryWarned) return;
+  m_batteryWarned = threshold;
+  const bool critical = threshold == 5;
+  m_batteryNotice = m_notifications.Notify(trKey("battery"), m_batteryNotice, "battery-low",
+      trKey("batteryLowTitle").arg(level), trKey(critical ? "batteryCriticalBody" : "batteryLowBody"),
+      {"saver", trKey("batterySaverOn")}, {{"urgency", QVariant::fromValue(uchar(critical ? 2 : 1))}}, 0);
+}
+void Shell::screenshotFromMenu() {
+  const bool window = !m_menuReturn.isEmpty() && m_niri.contains(m_menuReturn);
+  if (window) openTask(m_menuReturn);
+  m_menuReturn.clear();
+  // the menu closes and the window comes back (its first frame) before the capture
+  QTimer::singleShot(window ? 700 : 450, this, [this] { m_devices.perform("screenshot"); });
+}
+bool Shell::activateNotification(uint id) {
+  const auto n = m_notifications.entry(id);
+  if (n.isEmpty()) return false;
+  bool action = false;
+  for (const auto &a : n.value("actions").toList()) action = action || a.toMap().value("id") == "default";
+  const auto window = windowForApp(n.value("desktopEntry").toString(), n.value("app").toString());
+  if (action) m_notifications.invoke(id, "default");
+  if (!window.isEmpty()) { openTask(window); return true; }
+  if (action) return true;                         // the program opens a window of its own
+  auto desktop = n.value("desktopEntry").toString();
+  if (!desktop.isEmpty() && !desktop.endsWith(".desktop")) desktop += ".desktop";
+  if (!desktop.isEmpty() && canLaunch("desktop:" + desktop)) {
+    m_notifications.dismiss(id);
+    launchApp("desktop:" + desktop);
+    return true;
+  }
+  return false;
+}
 void Shell::launchApp(const QString &id) {
   const auto row = appInfo(id);
   if (!row.value("available").toBool()) {
@@ -1206,7 +1313,8 @@ void Shell::flushNote() {
     notify(trKey("saveFailed"));
 }
 void Shell::browse(const QString &requested) {
-  const QString path = QDir::cleanPath(QFileInfo(requested).absoluteFilePath());
+  // "~": the home folder (the storage page's internal memory: the user's files, not the system)
+  const QString path = requested == "~" ? QDir::homePath() : QDir::cleanPath(QFileInfo(requested).absoluteFilePath());
   if (!QFileInfo(path).isDir() || !QFileInfo(path).isReadable()) {
     notify(trKey("folderUnavailable"));
     return;

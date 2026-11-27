@@ -51,7 +51,7 @@ int main(int argc, char **argv) {
   if (args.size() < 2 || args.size() > 3 || args.contains("--help")) {
     std::fprintf(stderr,
                  "Usage: field-signal-ctl "
-                 "home|back|search|intensity calm|standard|overdrive|nightops|alarm snooze|dismiss|test|media playpause|next|previous|call answer|hangup|speaker|silence|emergency|power [short|long|wake]|volume up|down|tasks|settings|favorites|next|previous|status|controls|notifications|panel ACTION|launch "
+                 "home|back|appselect|search|intensity calm|standard|overdrive|nightops|alarm snooze|dismiss|test|media playpause|next|previous|call answer|hangup|speaker|silence|emergency|power [short|long|wake]|volume up|down|tasks|settings|favorites|next|previous|status|controls|notifications|panel ACTION|launch "
                  "APP_ID|favorite 1..6|focus "
                  "ID|close ID\nRequires FIELD_SIGNAL_CONTROL socket path.\n");
     return args.contains("--help") ? 0 : 2;
