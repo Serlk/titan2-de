@@ -16,6 +16,7 @@
 //   opens the power menu; restart/power off wait 3 s and can be cancelled.
 class Power : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Power")
   Q_PROPERTY(int screenOff READ screenOff NOTIFY changed)
   Q_PROPERTY(int lockAfter READ lockAfter NOTIFY changed)
   // which keys of a physical keyboard wake a dark screen (power.toml wake_keys, read by
@@ -42,6 +43,9 @@ class Power : public QObject {
   // their text (the app and a count); showMedia — the media card
   Q_PROPERTY(bool lockPrivacy READ lockPrivacy NOTIFY changed)
   Q_PROPERTY(bool lockShowMedia READ lockShowMedia NOTIFY changed)
+  // the lock screen's look on the desktops' own settings (GNOME's, which Phosh shares), so another
+  // desktop keeps them: {available, clock24, showDate, showWeekday, notifications, picture}
+  Q_PROPERTY(QVariantMap lockLook READ lockLook NOTIFY changed)
   Q_PROPERTY(bool autoBrightnessAvailable READ autoBrightnessAvailable CONSTANT)
 public:
   struct Step { QString kind; int seconds; };   // dim | off | lock
@@ -71,6 +75,11 @@ public:
   bool lockPrivacy() const { return m_lockPrivacy; }
   bool lockShowMedia() const { return m_lockShowMedia; }
   Q_INVOKABLE void setLockOption(const QString &key, bool on);   // privacy | show_media
+  QVariantMap lockLook() const;
+  // clock24 | showDate | showWeekday | notifications (bool), picture (a file path, "" = the look's)
+  Q_INVOKABLE void setLockLook(const QString &key, const QVariant &value);
+  void watchLockLook();
+  void unwatchLockLook();
   bool autoBrightnessAvailable() const { return m_autoLight.available(); }
   Q_INVOKABLE void setAutoBrightness(bool on);
   // the person set the brightness (the settings or the shade slider): automatic brightness learns
@@ -142,4 +151,5 @@ private:
   bool m_hold = false;
   bool m_autoBrightness = false;
   bool m_lockPrivacy = true, m_lockShowMedia = true;
+  void *m_lookWatch[3] = {};   // GSettings watched for lockLook (interface, notifications, screensaver)
 };

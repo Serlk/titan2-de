@@ -17,6 +17,8 @@
 #include <QPointer>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QProcess>
+#include <QFileInfo>
 #include <QTest>
 
 static QQuickItem *findVisual(QQuickItem *item, const QString &name) {
@@ -483,6 +485,39 @@ private Q_SLOTS:
     w->close();
   }
 
+  // Settings as a program of its own: the shell's objects over Qt Remote Objects; every section
+  // shown in the separate process without a QML problem (a remote method's result, a missing
+  // object), and a capture of each
+  void settingsProgram() {
+#ifdef FIELD_SIGNAL_SETTINGS_BIN
+    QTemporaryDir run;
+    qputenv("FIELD_SIGNAL_REMOTE", ("local:" + run.filePath("remote")).toUtf8());
+    Shell s;
+    s.setTexture(false); s.setMotion(false); s.setLogicalSize(480); s.setLanguage("ru");
+    s.startRemote();
+    QVERIFY(s.separateSettings() || !QFileInfo(FIELD_SIGNAL_SETTINGS_BIN).exists());
+    const auto tour = qEnvironmentVariable("FIELD_SIGNAL_SETTINGS_CAPTURE_DIR", run.filePath("tour"));
+    QProcess app;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("FIELD_SIGNAL_SETTINGS_TOUR", tour);
+    env.insert("QT_QPA_PLATFORM", "offscreen");
+    app.setProcessEnvironment(env);
+    app.setProcessChannelMode(QProcess::MergedChannels);
+    app.start(FIELD_SIGNAL_SETTINGS_BIN, {"network"});
+    QVERIFY(app.waitForStarted());
+    QTRY_VERIFY_WITH_TIMEOUT(app.state() == QProcess::NotRunning, 90000);   // the shell's loop runs meanwhile
+    const auto output = QString::fromUtf8(app.readAll());
+    if (QFile log(tour + "/settings.log"); QDir().mkpath(tour) && log.open(QIODevice::WriteOnly)) log.write(output.toUtf8());
+    QVERIFY2(app.exitStatus() == QProcess::NormalExit && app.exitCode() == 0,
+             qPrintable(QString("exit %1/%2: %3").arg(int(app.exitStatus())).arg(app.exitCode()).arg(output.right(4000))));
+    for (const auto *section : {"network", "bluetooth", "location", "appearance", "notifications", "power", "search-wifi"})
+      QVERIFY2(QFile::exists(tour + "/" + section + ".png"), section);
+    qunsetenv("FIELD_SIGNAL_REMOTE");
+#else
+    QSKIP("built without the settings program (Qt Remote Objects)");
+#endif
+  }
+
   void settingsSections() {
     Shell s;
     s.setTexture(false); s.setMotion(false); s.setLogicalSize(480);
@@ -499,14 +534,16 @@ private Q_SLOTS:
     // both languages: an English string left untranslated or cut off shows on the English sheet
     for (const QString language : {"ru", "en"}) {
       s.setLanguage(language);
-      for (const auto &section : {"network", "hotspot", "mobile", "vpn", "bluetooth", "audio", "display", "appearance", "power", "locale", "notifications", "defaults", "storage", "session"}) {
+      for (const auto &section : {"network", "hotspot", "mobile", "vpn", "bluetooth", "location", "audio", "display", "appearance", "power", "locale", "notifications", "defaults", "storage", "session"}) {
         QVERIFY(QMetaObject::invokeMethod(root, "navigate", Q_ARG(QVariant, section)));
         QTest::qWait(80);
         if (const auto capture = qEnvironmentVariable("FIELD_SIGNAL_SETTINGS_CAPTURE_DIR"); !capture.isEmpty()) {
           QDir().mkpath(capture); QTest::qWait(200);
           QVERIFY(w->grabWindow().save(capture + "/settings-" + section + "-" + language + ".png"));
           // and the end of a long section
-          if (auto *scroll = findVisual(w->contentItem(), "deviceScroll"); scroll && scroll->isVisible()) {
+          auto *scroll = findVisual(w->contentItem(), "deviceScroll");
+          if (!scroll || !scroll->isVisible()) scroll = findVisual(w->contentItem(), "locationScroll");
+          if (scroll && scroll->isVisible()) {
             auto *flick = scroll->property("contentItem").value<QQuickItem *>();
             const auto bottom = flick ? flick->property("contentHeight").toReal() - flick->height() : 0;
             if (bottom > 0) {
@@ -955,6 +992,17 @@ private Q_SLOTS:
     QVERIFY(clockItem && signalItem);
     QCOMPARE(findVisual(w->contentItem(), "panelItem-clock"), clockItem.data());
     QCOMPARE(findVisual(w->contentItem(), "panelSignal-1"), signalItem.data());
+    // now playing: a long title (elided at 40 %), paused, then gone — no binding loop on the
+    // way (the panel's warnings fail this test)
+    state["media"] = QVariantMap{{"title", QString("A very long track title ").repeated(6)}, {"artist", "Someone"}, {"playing", true}};
+    panel.set(state);
+    QTest::qWait(50);
+    state["media"] = QVariantMap{{"title", "Short"}, {"playing", false}};
+    panel.set(state);
+    QTest::qWait(50);
+    state["media"] = QVariantMap{};
+    panel.set(state);
+    QTest::qWait(50);
     // A real signal update must still reach the existing panel's signal component.
     auto signal = state["signal"].toMap();
     signal["airplane"] = true;
@@ -981,6 +1029,16 @@ private Q_SLOTS:
     QTRY_VERIFY(!findVisual(w->contentItem(), "panelHotspot")->isVisible());
     state["hotspot"] = QVariantMap{{"state", "on"}, {"vpn", true}, {"clients", 2}};
     panel.set(state);
+    // Bluetooth while a device is connected, a battery for each that reports one; privacy marks
+    QVERIFY(!findVisual(w->contentItem(), "panelBluetooth")->isVisible());
+    QVERIFY(!findVisual(w->contentItem(), "panelPrivacy")->isVisible());
+    state["bluetooth"] = QVariantList{QVariantMap{{"name", "Buds"}, {"battery", 70}, {"kind", "audio"}},
+                                      QVariantMap{{"name", "Watch"}, {"battery", 12}, {"kind", "other"}}};
+    state["privacy"] = QVariantMap{{"camera", true}, {"gnss", true}};
+    panel.set(state);
+    QTRY_VERIFY(findVisual(w->contentItem(), "panelBluetooth")->isVisible());
+    QVERIFY(findVisual(w->contentItem(), "panelCamera")->isVisible());
+    QVERIFY(findVisual(w->contentItem(), "panelGnss")->isVisible());
     const auto capture = qEnvironmentVariable("FIELD_SIGNAL_SETTINGS_CAPTURE_DIR");
     if (!capture.isEmpty()) { QDir().mkpath(capture); QTest::qWait(200); QVERIFY(w->grabWindow().save(capture + "/panel-bar.png")); }
     // the bell (next to the battery on the right): a tap → the shade
@@ -1329,6 +1387,132 @@ private Q_SLOTS:
     w->close();
   }
 
+  // Network as other desktops have it: a saved network's own page (live details, a change
+  // applied, its password), 802.1X with its own form, the proxy, WireGuard by hand
+  void networkPage() {
+    QTemporaryDir tools;
+    for (const auto &name : {"nmcli", "pactl", "niri"}) {
+      QVERIFY(QFile::copy(QStringLiteral(SETTINGS_FIXTURE), tools.filePath(name)));
+      QVERIFY(QFile::setPermissions(tools.filePath(name), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    }
+    Shell s(nullptr, tools.path());
+    s.setLanguage("ru"); s.setLogicalSize(480); s.setTexture(false); s.setMotion(false); s.setPage("settings");
+    auto *devices = qobject_cast<Devices *>(s.devices());
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("Shell", &s);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(w); w->resize(720, 960); QVERIFY(QTest::qWaitForWindowExposed(w));
+    auto capture = [w](const QString &name) {
+      const auto path = qEnvironmentVariable("FIELD_SIGNAL_SETTINGS_CAPTURE_DIR");
+      if (path.isEmpty()) return;
+      QDir().mkpath(path); QTest::qWait(150);
+      QVERIFY(w->grabWindow().save(path + "/network-" + name + ".png"));
+    };
+    auto requests = [&tools]() {
+      QFile log(tools.filePath("requests.jsonl"));
+      return log.open(QIODevice::ReadOnly) ? QString::fromUtf8(log.readAll()) : QString();
+    };
+    auto click = [](QObject *button) { QVERIFY(button); QVERIFY(QMetaObject::invokeMethod(button, "clicked")); };
+    auto *root = findVisual(w->contentItem(), "settingsRoot"); QVERIFY(root);
+    QVERIFY(QMetaObject::invokeMethod(root, "navigate", Q_ARG(QVariant, "network")));
+    QTRY_VERIFY(!devices->data()["network"].toMap()["loading"].toBool());
+    // the list: the connected network, a saved mark once its SSID is known, the company network
+    QTRY_VERIFY(findVisual(w->contentItem(), "wifi-Lab:deck"));
+    QTRY_VERIFY(findVisual(w->contentItem(), "wifi-Campus"));
+    QTRY_VERIFY(devices->data()["network"].toMap()["networks"].toList().value(0).toMap()["saved"].toString().startsWith("3333"));
+    capture("list");
+    // 802.1X: its own form, not the editor of NetworkManager
+    click(findVisual(w->contentItem(), "wifi-Campus"));
+    QTRY_VERIFY(findVisual(w->contentItem(), "enterprise-ssid"));
+    QCOMPARE(findVisual(w->contentItem(), "enterprise-ssid")->property("text").toString(), QString("Campus"));
+    capture("enterprise");
+    QVERIFY(QMetaObject::invokeMethod(root, "back"));
+    // a saved network in full
+    QTRY_VERIFY(findVisual(w->contentItem(), "profile-33333333-3333-4333-8333-333333333333"));
+    click(findVisual(w->contentItem(), "profile-33333333-3333-4333-8333-333333333333"));
+    QTRY_VERIFY(findVisual(w->contentItem(), "networkLive"));
+    QTRY_VERIFY(findVisual(w->contentItem(), "networkLive")->property("text").toString().contains("192.168.1.20/24"));
+    QTRY_VERIFY(findVisual(w->contentItem(), "networkLive")->property("text").toString().contains("AA:BB:CC:00:11:22"));
+    capture("details");
+    click(findVisual(w->contentItem(), "networkReveal"));
+    QTRY_COMPARE(findVisual(w->contentItem(), "networkSecret")->property("text").toString(), QString("deck-password"));
+    // a change: typed, saved, applied to the live link
+    auto *dns = findVisual(w->contentItem(), "field-ipv4.dns"); QVERIFY(dns);
+    dns->setProperty("text", "1.1.1.1");
+    QVERIFY(QMetaObject::invokeMethod(dns, "textEdited"));
+    click(findVisual(w->contentItem(), "neverDefault"));
+    click(findVisual(w->contentItem(), "profileSave"));
+    QTRY_VERIFY(requests().contains("\"ipv4.dns\", \"1.1.1.1\""));
+    QVERIFY(requests().contains("\"ipv4.never-default\", \"yes\""));
+    QTRY_VERIFY(requests().contains("\"reapply\", \"wlan0\""));
+    QVERIFY(QMetaObject::invokeMethod(root, "back"));
+    // the proxy page
+    click(findVisual(w->contentItem(), "proxyOpen"));
+    QTRY_VERIFY(findVisual(w->contentItem(), "proxy-manual"));
+    click(findVisual(w->contentItem(), "proxy-manual"));
+    QTRY_VERIFY(findVisual(w->contentItem(), "proxy-host-http"));
+    capture("proxy");
+    QVERIFY(QMetaObject::invokeMethod(root, "back"));
+    // VPN: WireGuard by hand
+    QVERIFY(QMetaObject::invokeMethod(root, "navigate", Q_ARG(QVariant, "vpn")));
+    QTRY_VERIFY(findVisual(w->contentItem(), "wireguardAdd"));
+    click(findVisual(w->contentItem(), "wireguardAdd"));
+    QTRY_VERIFY(findVisual(w->contentItem(), "wireguardSave"));
+    capture("wireguard");
+    w->close();
+  }
+
+  // The call screen opens full size without a QML problem; the answer slider answers to the
+  // left and declines to the right past 60 %, and springs back short of it
+  void callScreen() {
+    Shell s;
+    s.setLanguage("ru"); s.setLogicalSize(480); s.setTexture(false); s.setMotion(false);
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("Shell", &s);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(w); w->resize(720, 720); QVERIFY(QTest::qWaitForWindowExposed(w));
+    auto *screen = w->findChild<QObject *>("callScreen");
+    QVERIFY(screen);
+    QVERIFY(QMetaObject::invokeMethod(screen, "open"));
+    QTRY_VERIFY(screen->property("opened").toBool());
+    auto *hangup = findVisual(w->contentItem(), "callHangup");
+    QVERIFY(hangup);
+    auto *viewport = findVisual(w->contentItem(), "callName");
+    QVERIFY(viewport);
+    // full size: the popup covers the shell's view
+    QVERIFY(screen->property("width").toReal() > 400 && screen->property("height").toReal() > 400);
+    screen->setProperty("sheet", "keypad");
+    QTRY_VERIFY(findVisual(w->contentItem(), "dtmf-5") && findVisual(w->contentItem(), "dtmf-5")->isVisible());
+    if (const auto path = qEnvironmentVariable("FIELD_SIGNAL_SETTINGS_CAPTURE_DIR"); !path.isEmpty()) {
+      QDir().mkpath(path); QTest::qWait(200);
+      QVERIFY(w->grabWindow().save(path + "/call-talking.png"));
+    }
+    QVERIFY(QMetaObject::invokeMethod(screen, "close"));
+    // the slider on its own
+    QQmlComponent component(&engine);
+    component.setData("import QtQuick\nItem { width: 400; height: 100; property int answers: 0; property int declines: 0;"
+                      " SwipeAnswer { objectName: 's'; width: 400; onAnswered: parent.answers++; onDeclined: parent.declines++ } }",
+                      QUrl("qrc:/qml/SwipeTest.qml"));
+    std::unique_ptr<QObject> holder(component.create());
+    QVERIFY2(holder, qPrintable(component.errorString()));
+    auto *swipe = holder->findChild<QObject *>("s");
+    QVERIFY(swipe);
+    const qreal reach = swipe->property("reach").toReal();
+    QVERIFY(reach > 50);
+    swipe->setProperty("offset", -reach * 0.4);          // short of it: back, nothing done
+    QVERIFY(QMetaObject::invokeMethod(swipe, "release"));
+    QCOMPARE(holder->property("answers").toInt() + holder->property("declines").toInt(), 0);
+    swipe->setProperty("offset", -reach * 0.7);          // left: answered
+    QVERIFY(QMetaObject::invokeMethod(swipe, "release"));
+    QCOMPARE(holder->property("answers").toInt(), 1);
+    swipe->setProperty("offset", reach * 0.9);           // right: declined
+    QVERIFY(QMetaObject::invokeMethod(swipe, "release"));
+    QCOMPARE(holder->property("declines").toInt(), 1);
+    w->close();
+  }
+
   void settingsFormsWithFixtures() {
     QTemporaryDir tools;
     for (const auto &name : {"nmcli", "pactl", "niri"}) {
@@ -1363,6 +1547,18 @@ private Q_SLOTS:
       QTest::qWait(100);
       capture(QString(section) + "-fixture-480-ru");
     }
+    // a playing program and its output: as the system, or bound to a device (kept in the data)
+    QTRY_VERIFY(findVisual(w->contentItem(), "appOutput-mpv"));
+    devices->setAudioRoute("mpv", "test-device");
+    QTRY_COMPARE(devices->data()["audio"].toMap()["routes"].toList().value(0).toMap()["sink"].toString(), "test-device");
+    QTRY_COMPARE(findVisual(w->contentItem(), "appOutput-mpv")->property("currentIndex").toInt(), 1);
+    if (auto *scroll = findVisual(w->contentItem(), "deviceScroll")) {
+      auto *flick = scroll->property("contentItem").value<QQuickItem *>();
+      flick->setProperty("contentY", flick->property("contentHeight").toReal() - flick->height());
+    }
+    capture("audio-route-fixture-480-ru");
+    devices->setAudioRoute("mpv", "");
+    QTRY_VERIFY(devices->data()["audio"].toMap()["routes"].toList().isEmpty());
     QVERIFY(QMetaObject::invokeMethod(root, "navigate", Q_ARG(QVariant, "network")));
     const QVariantList fields{
       QVariantMap{{"key", "ssid"}, {"label", "SSID"}, {"value", "Lab:deck"}},

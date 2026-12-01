@@ -1,4 +1,7 @@
 #include "power.h"
+#include <gio/gio.h>
+#include <QFileInfo>
+#include <QUrl>
 #include "lockproto.h"
 #include "tomlfile.h"
 #include "ext-idle-notify-v1-client.h"
@@ -64,6 +67,7 @@ QList<Power::Step> Power::schedule(int screenOff, int lockAfter) {
 }
 
 Power::Power(QObject *parent) : QObject(parent), d(std::make_unique<Idle>()) {
+  watchLockLook();     // the lock screen's look (GNOME's settings): read now, followed after
   d->owner = this;
   const auto dir = QFileInfo(tomlfile::titanConfig("power")).absolutePath();
   QDir().mkpath(dir);
@@ -88,7 +92,7 @@ Power::Power(QObject *parent) : QObject(parent), d(std::make_unique<Idle>()) {
   });
   load();
 }
-Power::~Power() { d->shutdown(); }
+Power::~Power() { unwatchLockLook(); d->shutdown(); }
 
 void Power::start(const QString &absoluteDisplay, bool device) {
   m_session = true;
@@ -394,4 +398,96 @@ void Power::removeProtection(const QString &current) {
     if (code != lockproto::Success) { m_protectionMessage = pamMessage(code, m_protectionMessage, "pinWrongCurrent"); Q_EMIT protectionDone(false); return; }
     setMethod("none", [this](bool ok) { m_protectionMessage = ok ? "protectionOff" : "pinCheckFailed"; Q_EMIT changed(); Q_EMIT protectionDone(ok); });
   });
+}
+
+// ---------------------------------------------------------------- the lock screen's look
+namespace {
+GSettings *desktopSettings(const char *schema) {
+  auto *source = g_settings_schema_source_get_default();
+  if (!source) return nullptr;
+  auto *found = g_settings_schema_source_lookup(source, schema, TRUE);
+  if (!found) return nullptr;
+  auto *settings = g_settings_new_full(found, nullptr, nullptr);
+  g_settings_schema_unref(found);
+  return settings;
+}
+bool hasKey(GSettings *settings, const char *key) {
+  GSettingsSchema *schema = nullptr;
+  g_object_get(settings, "settings-schema", &schema, nullptr);
+  const bool has = schema && g_settings_schema_has_key(schema, key);
+  if (schema) g_settings_schema_unref(schema);
+  return has;
+}
+QString stringOf(GSettings *settings, const char *key) {
+  char *v = g_settings_get_string(settings, key);
+  const QString out = QString::fromUtf8(v ? v : "");
+  g_free(v);
+  return out;
+}
+const char *const LookSchemas[3] = {"org.gnome.desktop.interface", "org.gnome.desktop.notifications", "org.gnome.desktop.screensaver"};
+}
+
+QVariantMap Power::lockLook() const {
+  QVariantMap look{{"available", false}, {"clock24", true}, {"showDate", true}, {"showWeekday", true}, {"notifications", true}, {"picture", ""}};
+  if (auto *s = static_cast<GSettings *>(m_lookWatch[0])) {
+    look["available"] = true;
+    if (hasKey(s, "clock-format")) look["clock24"] = stringOf(s, "clock-format") != "12h";
+    if (hasKey(s, "clock-show-date")) look["showDate"] = bool(g_settings_get_boolean(s, "clock-show-date"));
+    if (hasKey(s, "clock-show-weekday")) look["showWeekday"] = bool(g_settings_get_boolean(s, "clock-show-weekday"));
+  }
+  if (auto *s = static_cast<GSettings *>(m_lookWatch[1]); s && hasKey(s, "show-in-lock-screen"))
+    look["notifications"] = bool(g_settings_get_boolean(s, "show-in-lock-screen"));
+  if (auto *s = static_cast<GSettings *>(m_lookWatch[2]); s && hasKey(s, "picture-uri")) {
+    auto *set = g_settings_get_user_value(s, "picture-uri");
+    if (set) g_variant_unref(set);
+    look["picture"] = lockproto::ownLockPicture(stringOf(s, "picture-uri"), set != nullptr);
+  }
+  return look;
+}
+
+// the three settings watched: a change from anywhere (gsettings, another desktop's panel) shows
+void Power::watchLockLook() {
+  for (int i = 0; i < 3; ++i) {
+    if (m_lookWatch[i]) continue;
+    auto *s = desktopSettings(LookSchemas[i]);
+    if (!s) continue;
+    m_lookWatch[i] = s;
+    g_signal_connect(s, "changed", G_CALLBACK(+[](GSettings *, const char *, gpointer self) { Q_EMIT static_cast<Power *>(self)->changed(); }), this);
+  }
+}
+void Power::unwatchLockLook() {
+  for (auto &s : m_lookWatch) {
+    if (!s) continue;
+    g_signal_handlers_disconnect_by_data(static_cast<GSettings *>(s), this);
+    g_object_unref(static_cast<GSettings *>(s));
+    s = nullptr;
+  }
+}
+
+void Power::setLockLook(const QString &key, const QVariant &value) {
+  watchLockLook();
+  auto *interface = static_cast<GSettings *>(m_lookWatch[0]);
+  auto *notifications = static_cast<GSettings *>(m_lookWatch[1]);
+  auto *screensaver = static_cast<GSettings *>(m_lookWatch[2]);
+  if (key == "clock24" && interface && hasKey(interface, "clock-format"))
+    g_settings_set_string(interface, "clock-format", value.toBool() ? "24h" : "12h");
+  else if (key == "showDate" && interface && hasKey(interface, "clock-show-date"))
+    g_settings_set_boolean(interface, "clock-show-date", value.toBool());
+  else if (key == "showWeekday" && interface && hasKey(interface, "clock-show-weekday"))
+    g_settings_set_boolean(interface, "clock-show-weekday", value.toBool());
+  else if (key == "notifications" && notifications && hasKey(notifications, "show-in-lock-screen"))
+    g_settings_set_boolean(notifications, "show-in-lock-screen", value.toBool());
+  else if (key == "picture" && screensaver && hasKey(screensaver, "picture-uri")) {
+    // a picture of one's own (a file that is there), or "" for the look's own wallpaper
+    const QString path = value.toString();
+    const QFileInfo file(path);
+    if (path.isEmpty()) g_settings_reset(screensaver, "picture-uri");
+    else {
+      const auto uri = QUrl::fromLocalFile(file.absoluteFilePath()).toString();
+      if (!file.isAbsolute() || !file.isReadable() || lockproto::ownLockPicture(uri, true).isEmpty()) return;
+      g_settings_set_string(screensaver, "picture-uri", uri.toUtf8().constData());
+    }
+  } else return;
+  g_settings_sync();
+  Q_EMIT changed();
 }

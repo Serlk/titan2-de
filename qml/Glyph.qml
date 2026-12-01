@@ -23,6 +23,10 @@ Item {
                         return "M2 7 Q11 -1 20 7 M5 11 Q11 5 17 11 M8 15 Q11 12 14 15 M10 19 L12 19";
                     case "sim":
                         return "M5 2 L14 2 L18 6 L18 20 L4 20 L4 3 Z M7 10 L15 10 L15 17 L7 17 Z M11 10 L11 17";
+                    case "camera":
+                        return "M2 7 L7 7 L9 4 L13 4 L15 7 L20 7 L20 18 L2 18 Z M14 12.5 A3 3 0 1 0 8 12.5 A3 3 0 1 0 14 12.5";
+                    case "headphones":
+                        return "M3 15 L3 11 A8 8 0 0 1 19 11 L19 15 M3 13 L7 13 L7 19 L3 19 Z M19 13 L15 13 L15 19 L19 19 Z";
                     case "bluetooth":
                         return "M7 6 L16 15 L11 20 L11 2 L16 7 L7 16";
                     case "shield":

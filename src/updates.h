@@ -10,6 +10,7 @@
 //   the command to run (apk on postmarketOS without PackageKit needs root).
 class Updates : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Updates")
   Q_PROPERTY(QVariantList items READ items NOTIFY changed)     // [{name, version, source, id}]
   Q_PROPERTY(bool busy READ busy NOTIFY changed)
   Q_PROPERTY(QString status READ status NOTIFY changed)        // a string key of the shell
@@ -42,6 +43,7 @@ private Q_SLOTS:
 private:
   QString transaction();
   void finishCheck();
+  void installDone(bool ok);
   void runFlatpak(bool update);
   QVariantList m_items, m_system;
   bool m_busy = false, m_installing = false;

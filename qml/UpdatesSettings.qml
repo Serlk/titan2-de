@@ -14,7 +14,8 @@ FocusScope {
         RowLayout {
             Layout.fillWidth: true
             TypeText {
-                text: Theme.text(root.u.status).arg(root.u.items.length) + (root.u.lastChecked.length ? " · " + root.u.lastChecked : "")
+                // only the states that count something have a %1 (QString::arg warned for the rest)
+                text: { const t = Theme.text(root.u.status); return (t.indexOf("%1") >= 0 ? t.arg(root.u.items.length) : t) + (root.u.lastChecked.length ? " · " + root.u.lastChecked : ""); }
                 color: root.u.status === "updatesFailed" || root.u.status === "updatesDenied" ? Theme.danger : Theme.ink
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true

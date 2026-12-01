@@ -8,7 +8,14 @@ import QtQuick.Layouts
 FocusScope {
     id: root
     property string search: ""
-    readonly property var rows: { Shell.labels; Shell.language; return Shell.labelCandidates(search); }
+    property var rows: []
+    function reload() { Theme.call("", "labelCandidates", [search], v => rows = v || []); }
+    onSearchChanged: reload()
+    Component.onCompleted: reload()
+    Connections {
+        target: Shell
+        function onLanguageChanged() { root.reload(); }
+    }
 
     ColumnLayout {
         anchors.fill: parent

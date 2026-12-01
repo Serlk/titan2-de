@@ -6,6 +6,7 @@
 namespace phone {
 class Contacts : public Rows {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Contacts")
 public:
   explicit Contacts(QString root = {}, QObject *parent = nullptr);
   Q_INVOKABLE void refresh();

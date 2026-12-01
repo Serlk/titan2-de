@@ -99,7 +99,7 @@ FocusScope {
                             look: modelData
                             Layout.fillWidth: true
                             Layout.preferredWidth: 10
-                            onPicked: Shell.applyLook(modelData.id)
+                            onPicked: Theme.call("", "applyLook", [modelData.id])
                             onMenuRequested: { root.menuLook = modelData.id; lookMenu.open(); }
                         }
                     }
@@ -311,7 +311,7 @@ FocusScope {
                         model: ["", "#7cb7ff", "#5fd3c4", "#8fdc6a", "#efb84d", "#ff8a5c", "#ed5576", "#c48be3", "#1f4f96", "#b4441b"]
                         delegate: Item {
                             required property string modelData
-                            readonly property bool chosen: (Shell.theme.accent || "") === modelData || (!modelData.length && !Shell.wallpaper.accentFromPhoto && Shell.looks.get(Shell.look).colors.accent === undefined)
+                            readonly property bool chosen: (Shell.theme.accent || "") === modelData || (!modelData.length && !Shell.wallpaper.accentFromPhoto && ((Shell.looks.all.find(l => l.id === Shell.look) || {}).colors || {}).accent === undefined)
                             objectName: "accent-" + (modelData.length ? modelData.slice(1) : "default")
                             width: Theme.touchTarget; height: Theme.touchTarget
                             Accessible.role: Accessible.Button
@@ -336,7 +336,7 @@ FocusScope {
                     objectName: "bootSplash"
                     text: Theme.text("bootSplashMake")
                     Layout.fillWidth: true
-                    onClicked: Shell.exportBootSplash()
+                    onClicked: Theme.call("", "exportBootSplash")
                 }
                 TypeText {
                     text: Theme.text("bootSplashHint")
@@ -355,7 +355,7 @@ FocusScope {
                     destructive: true
                     Layout.fillWidth: true
                     Layout.bottomMargin: 4
-                    onClicked: { Shell.looks.resetBuiltin(Shell.look); Shell.applyLook(Shell.look); }
+                    onClicked: Theme.call("looks", "resetBuiltin", [Shell.look], () => Theme.call("", "applyLook", [Shell.look]))
                 }
             }
         }
@@ -651,7 +651,8 @@ FocusScope {
         id: importPage
         ColumnLayout {
             spacing: 8
-            readonly property var files: Shell.lookFiles()
+            property var files: []
+            Component.onCompleted: Theme.call("", "lookFiles", [], v => files = v || [])
             TypeText {
                 text: files.length ? Theme.text("lookImportHint") : Theme.text("lookImportNone")
                 color: Theme.muted; font.pixelSize: Theme.small; wrapMode: Text.Wrap
@@ -669,8 +670,11 @@ FocusScope {
                     width: fileList.width
                     text: modelData.name + "  ·  ~/" + modelData.folder
                     onClicked: {
-                        const id = Shell.importLook(modelData.path);
-                        if (id.length) { Shell.applyLook(id); root.page = ""; root.tab = "looks"; }
+                        Theme.call("", "importLook", [modelData.path], id => {
+                            if (!id || !id.length) return;
+                            Theme.call("", "applyLook", [id]);
+                            root.page = ""; root.tab = "looks";
+                        });
                     }
                 }
             }
@@ -689,7 +693,8 @@ FocusScope {
         focus: true
         padding: 16
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        readonly property bool builtin: Shell.looks.builtin(root.menuLook)
+        readonly property var entry: Shell.looks.all.find(l => l.id === root.menuLook) || ({})
+        readonly property bool builtin: entry.builtin === true
         Column {
             id: lookActions
             width: parent.width
@@ -698,17 +703,17 @@ FocusScope {
             ControlButton {
                 objectName: "lookMenuApply"
                 text: Theme.text("lookApply"); width: parent.width
-                onClicked: { Shell.applyLook(root.menuLook); lookMenu.close(); }
+                onClicked: { Theme.call("", "applyLook", [root.menuLook]); lookMenu.close(); }
             }
             ControlButton {
                 objectName: "lookMenuCopy"
                 text: Theme.text("lookCopy"); width: parent.width
-                onClicked: { Shell.looks.duplicate(root.menuLook, root.lookTitle(root.menuLook) + " · " + Theme.text("lookCopySuffix")); lookMenu.close(); }
+                onClicked: { Theme.call("looks", "duplicate", [root.menuLook, root.lookTitle(root.menuLook) + " · " + Theme.text("lookCopySuffix")]); lookMenu.close(); }
             }
             ControlButton {
                 objectName: "lookMenuExport"
                 text: Theme.text("lookExport"); width: parent.width
-                onClicked: { Shell.exportLook(root.menuLook); lookMenu.close(); }
+                onClicked: { Theme.call("", "exportLook", [root.menuLook]); lookMenu.close(); }
             }
             ControlButton {
                 visible: !lookMenu.builtin
@@ -716,15 +721,19 @@ FocusScope {
                 onClicked: { nameField.text = root.lookTitle(root.menuLook); nameDialog.renaming = root.menuLook; lookMenu.close(); nameDialog.open(); }
             }
             ControlButton {
-                visible: lookMenu.builtin && Shell.looks.modified(root.menuLook)
+                visible: lookMenu.builtin && lookMenu.entry.modified === true
                 text: Theme.text("lookReset"); width: parent.width; destructive: true
-                onClicked: { Shell.looks.resetBuiltin(root.menuLook); if (Shell.look === root.menuLook) Shell.applyLook(root.menuLook); lookMenu.close(); }
+                onClicked: {
+                    const id = root.menuLook;
+                    Theme.call("looks", "resetBuiltin", [id], () => { if (Shell.look === id) Theme.call("", "applyLook", [id]); });
+                    lookMenu.close();
+                }
             }
             ControlButton {
                 objectName: "lookMenuDelete"
                 visible: !lookMenu.builtin
                 text: Theme.text("lookDelete"); width: parent.width; destructive: true
-                onClicked: { Shell.deleteLook(root.menuLook); lookMenu.close(); }
+                onClicked: { Theme.call("", "deleteLook", [root.menuLook]); lookMenu.close(); }
             }
             ControlButton { text: Theme.text("cancel"); width: parent.width; onClicked: lookMenu.close() }
         }
@@ -748,8 +757,8 @@ FocusScope {
         onClosed: renaming = ""
         function accept() {
             if (!nameField.text.trim().length) return;
-            if (renaming.length) Shell.looks.rename(renaming, nameField.text);
-            else Shell.saveLookAs(nameField.text);
+            if (renaming.length) Theme.call("looks", "rename", [renaming, nameField.text]);
+            else Theme.call("", "saveLookAs", [nameField.text]);
             close();
         }
         Column {

@@ -7,7 +7,10 @@ import QtQuick.Layouts
 Item {
     id: card
     property var look: ({})
-    readonly property var c: Shell.previewColors(look.id || "")
+    property var c: ({})
+    function reload() { Theme.call("", "previewColors", [look.id || ""], v => card.c = v || ({})); }
+    onLookChanged: reload()
+    Component.onCompleted: reload()
     readonly property bool current: Shell.look === look.id
     signal picked()
     signal menuRequested()

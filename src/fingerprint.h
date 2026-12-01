@@ -12,6 +12,7 @@
 // EnrollLock) — LOCK-AUTH-spec §5. Every call is asynchronous: the UI never waits on the sensor.
 class Fingerprint : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Fingerprint")
   Q_PROPERTY(bool available READ available NOTIFY changed)        // a device on the bus
   Q_PROPERTY(QString deviceName READ deviceName NOTIFY changed)
   Q_PROPERTY(QStringList enrolled READ enrolled NOTIFY changed)   // fprintd finger names
@@ -24,6 +25,7 @@ class Fingerprint : public QObject {
   Q_PROPERTY(QString finger READ finger NOTIFY changed)           // being enrolled
   Q_PROPERTY(bool needsUnlock READ needsUnlock NOTIFY changed)    // the Titan 2 extension is there
   Q_PROPERTY(QStringList fingers READ fingers CONSTANT)           // all ten, Android's order
+  Q_PROPERTY(QVariantMap fingerNames READ fingerNames NOTIFY changed)   // finger → its name, in the language
 public:
   explicit Fingerprint(QObject *parent = nullptr, const QString &user = {});
   bool available() const { return !m_device.isEmpty(); }
@@ -38,6 +40,11 @@ public:
   bool needsUnlock() const { return m_extension; }
   QStringList fingers() const;
   Q_INVOKABLE QString fingerName(const QString &finger) const;
+  QVariantMap fingerNames() const {
+    QVariantMap names;
+    for (const auto &f : fingers()) names[f] = fingerName(f);
+    return names;
+  }
   void setLanguage(const QString &language) { m_russian = language == "ru"; Q_EMIT changed(); }
   Q_INVOKABLE void refresh();
   // the PIN opens the enrollment (Titan 2), then the finger is enrolled stage by stage
@@ -57,10 +64,12 @@ private:
   void call(const QString &interface, const QString &method, const QVariantList &args,
             std::function<void(const QDBusMessage &)> ok, std::function<void(const QString &)> failed = {});
   void fail(const QString &error);
+  void removeFailed(const QString &error);
   void finish(const QString &state);
   void setState(const QString &state);
   QString m_user, m_device, m_name, m_state = "idle", m_status, m_error, m_finger;
   QStringList m_enrolled;
   int m_stages = 0, m_stage = 0;
+  int m_attempt = 0;        // the current enrollment (late answers of a cancelled one are let go)
   bool m_extension = false, m_claimed = false, m_unlocked = false, m_russian = false;
 };

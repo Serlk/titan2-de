@@ -10,6 +10,7 @@
 // kept, so a phone offline still shows the last one with its time.
 class Weather : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Weather")
   Q_PROPERTY(QVariantMap current READ current NOTIFY changed)
   Q_PROPERTY(QString city READ city NOTIFY changed)
   Q_PROPERTY(bool busy READ busy NOTIFY changed)

@@ -9,6 +9,7 @@
 
 class Notifications : public QObject, protected QDBusContext {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Notifications")
   Q_CLASSINFO("D-Bus Interface", "org.freedesktop.Notifications")
   Q_PROPERTY(bool available READ available NOTIFY changed)
   Q_PROPERTY(bool quiet READ quiet WRITE setQuiet NOTIFY changed)

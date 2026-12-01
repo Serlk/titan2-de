@@ -17,6 +17,7 @@
 // Missing hardware or tools: the matching "available" is false and the UI says so.
 class Hardware : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Hardware")
   Q_PROPERTY(bool torchAvailable READ torchAvailable CONSTANT)
   Q_PROPERTY(bool torch READ torch NOTIFY changed)
   Q_PROPERTY(bool rotationAvailable READ rotationAvailable NOTIFY changed)

@@ -19,6 +19,7 @@
 // with the wallpaper embedded (base64), so it can be passed to someone else.
 class Looks : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Looks")
   Q_PROPERTY(QVariantList all READ all NOTIFY changed)
 public:
   explicit Looks(QObject *parent = nullptr, const QString &directory = {});
@@ -33,6 +34,7 @@ public:
   Q_INVOKABLE bool modified(const QString &id) const;
   // keeps a look as it is now: an own look's file, a built-in look's overlay
   bool store(const QString &id, const QVariantMap &look);
+  bool wallpaperShared(const QString &path, const QString &exceptId) const;
   Q_INVOKABLE bool resetBuiltin(const QString &id);
   bool exists(const QString &id) const { return !get(id).isEmpty(); }
   // stores an own look (a built-in id is refused); returns the id (new one when id is empty)

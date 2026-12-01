@@ -4,6 +4,7 @@
 namespace phone {
 class History : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::History")
   Q_PROPERTY(phone::Rows *callLog READ callLog CONSTANT)
   Q_PROPERTY(phone::Rows *threads READ threads CONSTANT)
   Q_PROPERTY(phone::Rows *messages READ messages CONSTANT)

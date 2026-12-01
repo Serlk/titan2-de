@@ -57,6 +57,7 @@ class Modems;
 // a card of its own while it is present (slot 0, named by its model).
 class Line : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Line")
   Q_PROPERTY(int slot READ slot CONSTANT)
   Q_PROPERTY(QString device READ device NOTIFY changed)
   Q_PROPERTY(bool present READ present NOTIFY changed)           // a modem object is bound
@@ -143,6 +144,8 @@ public:
   Q_INVOKABLE void hangup(const QString &path);
   Q_INVOKABLE void dtmf(const QString &path, const QString &tones);
   Q_INVOKABLE void deleteCall(const QString &path);
+  void start(const QString &path);           // Call.Start of a call another program created
+  bool dialPending() const { return m_dialPending; }
   // radio of this SIM only: SetPowerState(ON / LOW); the other one stays registered
   Q_INVOKABLE void setPowered(bool on);
   Q_INVOKABLE void sendPin(const QString &pin);
@@ -199,9 +202,12 @@ private:
 // each object (modem, its SIM, calls and SMS) to its line. Lines: SIM 1, SIM 2, then others.
 class Modems : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Modems")
   Q_PROPERTY(bool service READ service NOTIFY changed)             // ModemManager on the bus
   Q_PROPERTY(bool available READ available NOTIFY changed)         // at least one modem
   Q_PROPERTY(QVariantList lines READ lineObjects NOTIFY linesChanged)
+  // the lines' slots: the settings program takes each line as its own remote object ("line:<slot>")
+  Q_PROPERTY(QVariantList lineSlots READ lineSlots NOTIFY linesChanged)
   Q_PROPERTY(int registeredCount READ registeredCount NOTIFY changed)
   Q_PROPERTY(bool dual READ dual NOTIFY changed)                   // a modem per SIM
   Q_PROPERTY(bool busy READ busy NOTIFY changed)                   // a call on any SIM
@@ -222,6 +228,11 @@ public:
   bool dual() const;
   QList<Line *> lines() const { return m_lines; }
   QVariantList lineObjects() const;
+  QVariantList lineSlots() const {
+    QVariantList out;
+    for (auto *l : m_lines) out << l->slot();
+    return out;
+  }
   Q_INVOKABLE QObject *line(int slot) const;
   Line *lineFor(int slot) const;
   Line *lineOfCall(const QString &path) const;
@@ -312,3 +323,9 @@ private:
   QTimer m_acceptTimer;
 };
 } // namespace phone
+// Shell.modem.lines holds the lines as phone::Line* (QML sees the objects). Over Qt Remote Objects
+// a list of objects cannot travel; these let it pass as the slots alone — the settings program
+// takes each line as its own remote object (lineSlots, "line:<slot>"), never from this list.
+QDataStream &operator<<(QDataStream &stream, phone::Line *const &line);
+QDataStream &operator>>(QDataStream &stream, phone::Line *&line);
+

@@ -27,7 +27,9 @@ the host are not moved into the new session.
 
 Build dependencies: CMake, Ninja, C++20, Qt >= 6.8 Core/Gui/Quick/QuickControls2/Concurrent/
 Network/DBus/QuickDialogs2/ShaderTools/Test, gio-unix-2.0, GTK 3, gtk-layer-shell >= 0.10,
-wayland-client and wayland-scanner. Session dependencies: niri (tested 26.04), dbus-run-session,
+wayland-client and wayland-scanner. Optional: KF6 BluezQt (`bluez-qt`; without it the shell has no
+Bluetooth), libpipewire-0.3 (the camera mark), Qt RemoteObjects (Settings as its own
+program), polkit-qt6-1, LayerShellQt, libudev. Session dependencies: niri (tested 26.04), dbus-run-session,
 dbus-update-activation-environment, setsid, Bash and a parent Wayland desktop. `--demo` additionally
 requires foot, kwrite and gnome-text-editor. Automatic square host-window sizing supports Hyprland
 (with jq); other hosts may require manually resizing the nested niri window.

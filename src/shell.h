@@ -24,7 +24,12 @@
 #include "powerwatch.h"
 #include "hotspot.h"
 #include "proximity.h"
+#include "privacy.h"
+#include "gnss.h"
+#include "btaudio.h"
+#include "network.h"
 #include <QElapsedTimer>
+class QRemoteObjectHost;
 #include <functional>
 #include <QDateTime>
 #include <QObject>
@@ -35,6 +40,9 @@
 
 class Shell : public QObject {
   Q_OBJECT
+  // its own type name for the settings program's remote copies (Qt Remote Objects
+  // otherwise gives every nested class the same empty name, and mixes them up)
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Shell")
   Q_PROPERTY(QObject *notifications READ notifications CONSTANT)
   Q_PROPERTY(bool panelActive READ panelActive NOTIFY panelChanged)
   Q_PROPERTY(QObject *devices READ devices CONSTANT)
@@ -113,6 +121,9 @@ class Shell : public QObject {
   Q_PROPERTY(QObject *keyLight READ keyLight CONSTANT)
   // a call held to the ear: the screen is dark and takes no touch (the cheek)
   Q_PROPERTY(bool proximityNear READ proximityNear NOTIFY proximityChanged)
+  Q_PROPERTY(QObject *network READ network CONSTANT)     // profiles in full, 802.1X, WireGuard, proxy
+  Q_PROPERTY(QObject *gnss READ gnss CONSTANT)        // the satellite receiver (the device's GNSS service)
+  Q_PROPERTY(QObject *btAudio READ btAudio CONSTANT)  // Bluetooth headsets' music codecs
   Q_PROPERTY(QObject *hotspot READ hotspot CONSTANT)     // the Wi-Fi hotspot (NetworkManager), its VPN mode
   Q_PROPERTY(QObject *fingerprint READ fingerprint CONSTANT)   // fprintd: the enrolled fingers, enrollment
   // accessibility: bigger touch targets, a mark (✓) on everything switched on, the screen reader
@@ -184,7 +195,21 @@ public:
   void setShadeOpen(bool open);
   bool shadeAvailable() const { return m_shadeAvailable; }
   void setShadeAvailable(bool available) { m_shadeAvailable = available; }
-  Q_INVOKABLE void openSettingsSection(const QString &section) { presentPage("settings"); Q_EMIT settingsSectionRequested(section); }
+  Q_INVOKABLE void openSettingsSection(const QString &section) { openSettings(section); }
+  // Settings, a program of its own (field-signal-settings; its own window): a section
+  // ("network", "appearance/personal"), "search:text", or "" (the list). Its window already
+  // open: brought forward, told the target (settingsRequested). Built without Qt Remote
+  // Objects or without that program: the shell's own settings page, as before.
+  Q_INVOKABLE void openSettings(const QString &target = {});
+  bool separateSettings() const;
+  // A call whose answer is wanted, for the settings program (a remote method cannot return a
+  // value to its QML): target "" (the shell) or one of its objects by property name ("looks",
+  // "hotspot", "hardware", "fingerprint"); the answer comes as replied(token, value).
+  Q_INVOKABLE void request(const QString &target, const QString &method, const QVariantList &args, const QString &token);
+  // Shell and its objects for the settings program over Qt Remote Objects; the address goes to
+  // the programs the shell starts as FIELD_SIGNAL_REMOTE
+  void startRemote();
+  void stopRemote();
   QObject *weather() { return &m_weather; }
   Weather *weatherControl() { return &m_weather; }
   QVariantMap media() const { return m_media.current(); }
@@ -270,6 +295,9 @@ public:
   QObject *fingerprint() { return &m_fingerprint; }
   KeyLight *keyLight() { return &m_keyLight; }
   Hotspot *hotspot() { return &m_hotspot; }
+  Gnss *gnss() { return &m_gnss; }
+  BtAudio *btAudio() { return &m_btAudio; }
+  Network *network() { return &m_network; }
   bool largeTargets() const { return m_largeTargets; }
   void setLargeTargets(bool on);
   bool stateMarks() const { return m_stateMarks; }
@@ -413,7 +441,11 @@ public:
   QString compositorState() const { return m_niri.state(); }
   bool sessionMode() const { return m_niri.enabled(); }
   Q_INVOKABLE void presentPage(const QString &page);   // show a page and bring the shell forward
-  void stepVolume(int direction) { m_devices.stepVolume(direction * 5); }   // the volume keys
+  // the volume keys: in a call, the call's own volume (never the default output: §5.4)
+  void stepVolume(int direction) {
+    if (m_telephony && m_telephony->inCall()) m_telephony->stepCallVolume(direction);
+    else m_devices.stepVolume(direction * 5);
+  }
   void requestSearch() { presentPage("home"); Q_EMIT searchRequested(); }     // long □: the search line
   QVariantList lockNotifications() const;   // the latest active notifications, newest first (≤ 5)
   bool emergencyCall();                     // dials 112 (the lock screen's SOS)
@@ -445,9 +477,9 @@ Q_SIGNALS:
   void proximityChanged();     // the phone section opens on this tab (dial, log, contacts)
   void backRequested();
   void fieldControlsRequested();
-  void notificationSettingsRequested();
-  void panelSettingsRequested();
   void settingsSectionRequested(const QString &section);
+  void settingsRequested(const QString &target);     // to the settings program: show this
+  void replied(const QString &token, const QVariant &value);
   void shadeChanged();
   void panelChanged();
   void panelLayoutChanged();
@@ -553,6 +585,10 @@ private:
   void checkBatteryWarning();
   int m_batteryWarned = 100;           // the last threshold warned about (100: none)
   uint m_batteryNotice = 0;
+  uint m_btServiceNotice = 0;
+  uint m_portalNotice = 0;      // "the network needs a sign-in": opens its page
+  QString m_connectivity;   // "<headphones> wants to connect": allow, always, refuse
+  void showBluetoothService();
   bool m_firstRun = false;
   bool m_charging = false;
   bool m_plugged = false, m_powerRead = false;   // a charger online; the first reading is done
@@ -566,6 +602,17 @@ public:
   bool proximityNear() const { return m_proximity.near(); }
 private:
   QVariantMap m_wifi;      // the last wifiStatus() the panel got
+  QVariantList m_bluetooth;   // the connected Bluetooth devices the panel shows (name, battery, kind)
+  QVariantList bluetoothStatus() const;
+  QRemoteObjectHost *m_remote = nullptr;
+  QSet<const QObject *> m_remoteLines;    // SIM lines already given to the settings program
+  QElapsedTimer m_settingsStarted;    // the settings program asked to start (its window not yet there)
+  Network m_network;
+  Gnss m_gnss;             // before m_privacy: it feeds the receiver mark
+  BtAudio m_btAudio;
+  QStringList m_callPaused;   // players a call paused: they play again once its output is back
+  QString m_callPausedSink;
+  Privacy m_privacy;       // the panel's marks: a camera in use, the satellite receiver on
   void loadStrings();
   void loadApps(bool quiet = false);
   void filterApps();

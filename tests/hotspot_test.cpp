@@ -174,6 +174,15 @@ private Q_SLOTS:
     QCOMPARE(profile["connection"]["interface-name"].toString(), "wlan0");
     h.setEnabled(false);
     QTRY_COMPARE(h.state(), "off");
+    // switched off while still starting (NetworkManager has not named the connection yet): it
+    // stops as soon as it is there — the press is not lost, the hotspot does not come up
+    h.setEnabled(true);
+    QCOMPARE(h.state(), "starting");
+    h.setEnabled(false);
+    QTRY_COMPARE(h.state(), "off");
+    QTest::qWait(300);
+    QCOMPARE(h.state(), "off");
+    QVERIFY(!h.active());
     // the VPN mode: the VPN comes up first, the hotspot after it
     QVERIFY(h.configure({{"vpn", "vpn-uuid"}}));
     QCOMPARE(h.vpn(), "vpn-uuid");

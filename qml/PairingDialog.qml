@@ -29,7 +29,14 @@ GlitchPopup {
         RowLayout {
             Layout.fillWidth: true
             ControlButton { text: Theme.text("cancel"); Layout.fillWidth: true; onClicked: Shell.devices.answerPairing(false) }
-            ControlButton { text: Theme.text("accept"); visible: dialog.request.kind !== "display"; Layout.fillWidth: true; onClicked: Shell.devices.answerPairing(true, code.text) }
+            ControlButton {
+                text: Theme.text("accept"); visible: dialog.request.kind !== "display"; Layout.fillWidth: true
+                // a PIN of 1–16 characters, a passkey of up to six digits (anything else the agent
+                // would not take — the button said nothing then)
+                enabled: dialog.request.kind === "pin" ? code.text.length >= 1 && code.text.length <= 16
+                       : dialog.request.kind === "passkey" ? /^[0-9]{1,6}$/.test(code.text) : true
+                onClicked: Shell.devices.answerPairing(true, code.text)
+            }
         }
     }
 }

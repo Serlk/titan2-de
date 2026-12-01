@@ -13,6 +13,9 @@ public:
   // {} or {player, title, artist, playing}
   QVariantMap current() const;
   Q_INVOKABLE bool action(const QString &name);   // playpause | next | previous
+  // a call: every playing player pauses (the ones paused are returned), and those play again after
+  QStringList pausePlaying();
+  void play(const QStringList &players);
   static QVariantMap track(const QVariantMap &properties);
 Q_SIGNALS:
   void changed();

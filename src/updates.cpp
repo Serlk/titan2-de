@@ -95,9 +95,20 @@ void Updates::check() {
       t.call("GetUpdates", quint64(0));
     }
   } else if (kind == "apk") {
-    QProcess apk;
-    apk.start("apk", {"list", "--upgradable"});
-    if (apk.waitForFinished(15000)) m_system = parseApk(apk.readAllStandardOutput());
+    // in the background: apk may take seconds, the shell does not wait for it
+    auto *apk = new QProcess(this);
+    ++m_pending;
+    connect(apk, &QProcess::finished, this, [this, apk](int code) {
+      if (code == 0) m_system = parseApk(apk->readAllStandardOutput());
+      apk->deleteLater();
+      if (--m_pending <= 0) finishCheck();
+    });
+    connect(apk, &QProcess::errorOccurred, this, [this, apk](QProcess::ProcessError e) {
+      if (e != QProcess::FailedToStart) return;
+      apk->deleteLater();
+      if (--m_pending <= 0) finishCheck();
+    });
+    apk->start("apk", {"list", "--upgradable"});
   }
   if (flatpak()) { ++m_pending; runFlatpak(false); }
   if (!m_pending) finishCheck();
@@ -106,10 +117,9 @@ void Updates::check() {
 void Updates::runFlatpak(bool update) {
   m_process.disconnect(this);
   connect(&m_process, &QProcess::finished, this, [this, update](int code) {
-    if (!update && code == 0) {
-      const auto found = parseFlatpak(m_process.readAllStandardOutput());
-      m_items += found;
-    }
+    // installing: its own end (a check's end would add the system's list a second time)
+    if (update) { installDone(code == 0); return; }
+    if (code == 0) m_items += parseFlatpak(m_process.readAllStandardOutput());
     if (--m_pending <= 0) finishCheck();
   });
   if (update) m_process.start("flatpak", {"update", "-y", "--noninteractive"});
@@ -131,9 +141,7 @@ void Updates::transactionError(uint, const QString &details) {
 void Updates::transactionFinished(uint exit, uint) {
   if (m_installing) {
     m_installing = false;
-    if (exit == 1) m_status = "updatesInstalled";
-    else if (m_status == "updatesChecking" || m_status == "updatesInstalling") m_status = "updatesFailed";
-    if (--m_pending <= 0) { m_busy = false; Q_EMIT changed(); }
+    installDone(exit == 1);
     return;
   }
   if (--m_pending <= 0) finishCheck();
@@ -144,6 +152,20 @@ void Updates::finishCheck() {
   m_busy = false;
   if (m_status == "updatesChecking" || m_status == "updatesInstalling") m_status = m_items.isEmpty() ? "updatesNone" : "updatesFound";
   m_lastChecked = QDateTime::currentDateTime().toString("HH:mm");
+  Q_EMIT changed();
+}
+
+// one installer ended (PackageKit, Flatpak); when all have: installed (the list is done with) or
+// failed (the list stays, the failure is said — a Flatpak one too)
+void Updates::installDone(bool ok) {
+  if (!ok && m_status != "updatesDenied") m_status = "updatesFailed";
+  if (--m_pending > 0) return;
+  m_busy = false;
+  if (m_status == "updatesInstalling") {
+    m_status = "updatesInstalled";
+    m_items.clear();
+    m_system.clear();
+  }
   Q_EMIT changed();
 }
 

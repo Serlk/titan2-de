@@ -36,7 +36,7 @@ FocusScope {
                 text: Theme.text("a11yClearLook")
                 selected: Shell.look === "clear"
                 Layout.fillWidth: true
-                onClicked: Shell.applyLook("clear")
+                onClicked: Theme.call("", "applyLook", ["clear"])
             }
             SectionLabel { text: Theme.text("a11yComfort"); Layout.fillWidth: true; Layout.topMargin: 4 }
             Repeater {

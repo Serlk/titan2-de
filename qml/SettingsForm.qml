@@ -10,6 +10,7 @@ GlitchPopup {
     property var values: ({})
     property bool destructive: false
     property string submitLabel: Theme.text("apply")
+    property string waiting: ""      // the action it started, until Devices.performed answers
     signal submitted(var values)
     function edit(title, description, controls, danger) {
         heading = title;
@@ -45,7 +46,7 @@ GlitchPopup {
     }
     function advance(input) {
         const list = inputs();
-        if (!focusFrom(list.indexOf(input) + 1) && !Shell.devices.busy) submitted(values);
+        if (!focusFrom(list.indexOf(input) + 1)) submitted(values);
     }
     function reveal(item) {
         const flick = scroll.contentItem;
@@ -163,7 +164,9 @@ GlitchPopup {
                 text: dialog.submitLabel
                 destructive: dialog.destructive
                 Layout.fillWidth: true
-                enabled: !Shell.devices.busy
+                // pressed once: working until the answer (no second, lost press)
+                working: dialog.waiting.length > 0
+                enabled: dialog.waiting.length === 0
                 onClicked: dialog.submitted(dialog.values)
             }
         }

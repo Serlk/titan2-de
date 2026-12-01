@@ -3,6 +3,8 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QFileInfo>
+#include <QUrl>
 
 // The lock screen keeps and checks no secret (LOCK-AUTH-spec.md): what it reads from lock.toml,
 // the helper's protocol, the Titan letter digits, fprintd's texts. PAM itself is never run with
@@ -35,6 +37,45 @@ private Q_SLOTS:
     QVERIFY(!lockproto::validPin("25a0"));
   }
 
+  // the unlock: idle first (no PIN), then the PIN — typed by the keyboard, the screen, or both;
+  // a quarter of the height (or a quick flick) reveals it; the glitch stays modest
+  void unlockStages() {
+    using namespace lockproto;
+    QCOMPARE(pinInputMode("keyboard"), QString("keyboard"));
+    QCOMPARE(pinInputMode("screen"), QString("screen"));
+    QCOMPARE(pinInputMode(""), QString("both"));
+    QCOMPARE(pinInputMode("anything"), QString("both"));
+    QVERIFY(!keypadShown("keyboard") && keypadShown("screen") && keypadShown("both"));
+    QVERIFY(keysType("keyboard") && !keysType("screen") && keysType("both"));
+    QCOMPARE(swipeProgress(0, 720), 0.0);
+    QCOMPARE(swipeProgress(90, 720), 0.5);
+    QCOMPARE(swipeProgress(400, 720), 1.0);
+    QVERIFY(!swipeReveals(100, 720, 200));        // a short slow drag springs back
+    QVERIFY(swipeReveals(180, 720, 0));           // a quarter
+    QVERIFY(swipeReveals(70, 720, 1500));         // a flick
+    QVERIFY(!swipeReveals(30, 720, 1500));        // a tap's jitter is no flick
+    QVERIFY(glitchBands(0.8, 1, 720, 720, false).isEmpty());   // motion off: none
+    QVERIFY(glitchBands(0.0, 1, 720, 720).isEmpty());
+    for (int seed = 0; seed < 50; ++seed) {
+      const auto bands = glitchBands(1.0, seed, 720, 720);
+      QVERIFY(bands.size() <= 4 && !bands.isEmpty());
+      for (const auto &b : bands) QVERIFY(b.alpha <= 0.33 && b.alpha > 0 && b.height < 720 * 0.05);
+      QCOMPARE(glitchBands(1.0, seed, 720, 720, true, true).size(), 1);   // calm, night ops: one
+    }
+  }
+  // the lock screen's own picture: only one the person set, only a picture that is there
+  void ownLockPicture() {
+    QTemporaryDir dir;
+    const auto png = dir.filePath("own.png"), xml = dir.filePath("adwaita-timed.xml");
+    for (const auto &f : {png, xml}) { QFile file(f); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("x"); }
+    const auto uri = [](const QString &f) { return QUrl::fromLocalFile(f).toString(); };
+    QCOMPARE(lockproto::ownLockPicture(uri(png), true), QFileInfo(png).absoluteFilePath());
+    QVERIFY(lockproto::ownLockPicture(uri(png), false).isEmpty());          // GNOME's default, not the person's
+    QVERIFY(lockproto::ownLockPicture(uri(xml), true).isEmpty());           // a slideshow, not a picture
+    QVERIFY(lockproto::ownLockPicture(uri(dir.filePath("gone.jpg")), true).isEmpty());
+    QVERIFY(lockproto::ownLockPicture("https://example.org/a.png", true).isEmpty());
+    QVERIFY(lockproto::ownLockPicture("", true).isEmpty());
+  }
   void titanLettersAreDigits() {
     QCOMPARE(lockproto::titanDigit('w'), '1');
     QCOMPARE(lockproto::titanDigit('V'), '9');

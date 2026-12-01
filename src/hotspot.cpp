@@ -169,6 +169,7 @@ void Hotspot::refresh() {
     const auto mine = m_actives.value(m_uuid);
     m_activePath = mine.first;
     m_activeState = m_uuid.isEmpty() ? 0 : mine.second;
+    if (m_cancel && !m_activePath.isEmpty()) { m_cancel = false; m_phase = "stopping"; deactivate(m_activePath); }
     evaluate();
     if (m_again) { m_again = false; refresh(); }
   };
@@ -301,10 +302,14 @@ void Hotspot::setEnabled(bool on) {
     if (m_phase == "vpn") m_phase.clear();
     if (!m_activePath.isEmpty() && m_activeState != 0) {
       m_phase = "stopping";
-      call(nmPath, nm, "DeactivateConnection", {QVariant::fromValue(QDBusObjectPath(m_activePath))}, {});
+      deactivate(m_activePath);
+    } else if (m_phase == "starting" || m_phase == "restart") {
+      // still starting (NetworkManager has not named the connection yet): it stops as soon as
+      // it is there, instead of the press being lost and the hotspot coming up anyway
+      m_cancel = true;
+      m_phase = "stopping";
     }
-    if (m_startedVpn && m_actives.contains(m_vpn))
-      call(nmPath, nm, "DeactivateConnection", {QVariant::fromValue(QDBusObjectPath(m_actives.value(m_vpn).first))}, {});
+    if (m_startedVpn && m_actives.contains(m_vpn)) deactivate(m_actives.value(m_vpn).first);
     m_startedVpn = false;
     Q_EMIT changed();
     return;
@@ -366,7 +371,22 @@ void Hotspot::startProfile() {
        {QVariant::fromValue(QDBusObjectPath(m_profile)), QVariant::fromValue(QDBusObjectPath(m_device)),
         QVariant::fromValue(QDBusObjectPath("/"))},
        [this](const QDBusMessage &r) {
-    if (r.type() == QDBusMessage::ErrorMessage) { fail(errorKey(r)); return; }
+    if (r.type() == QDBusMessage::ErrorMessage) { m_cancel = false; fail(errorKey(r)); return; }
+    // switched off while it was starting: off now
+    if (m_cancel) {
+      m_cancel = false;
+      deactivate(r.arguments().value(0).value<QDBusObjectPath>().path());
+      return;
+    }
+    refresh();
+  });
+}
+
+void Hotspot::deactivate(const QString &active) {
+  if (active.isEmpty() || active == "/") { m_phase.clear(); Q_EMIT changed(); refresh(); return; }
+  call(nmPath, nm, "DeactivateConnection", {QVariant::fromValue(QDBusObjectPath(active))}, [this](const QDBusMessage &r) {
+    // gone already is as good as stopped; anything else is said, and the button works again
+    if (r.type() == QDBusMessage::ErrorMessage && !r.errorName().endsWith("ConnectionNotActive")) { fail(errorKey(r)); return; }
     refresh();
   });
 }
@@ -401,7 +421,7 @@ bool Hotspot::configure(const QVariantMap &values) {
       // a running hotspot takes the new settings by starting again
       if (running && !m_activePath.isEmpty()) {
         m_phase = "restart";
-        call(nmPath, nm, "DeactivateConnection", {QVariant::fromValue(QDBusObjectPath(m_activePath))}, {});
+        deactivate(m_activePath);
       }
       Q_EMIT changed();
       refresh();

@@ -58,7 +58,9 @@ Control::Control(Shell *shell, QObject *parent)
                                                  {"language", m_shell->language()},
                                                  {"wallpaper", wp.value("lock", true).toBool() ? wp.value("file").toString() : QString()},
                                                  // the lock screen's charge line
-                                                 {"battery", QVariantMap{{"level", m_shell->batteryLevel()}, {"charging", m_shell->charging()}}}};
+                                                 {"battery", QVariantMap{{"level", m_shell->batteryLevel()}, {"charging", m_shell->charging()}}},
+                                                 // the unlock swipe's glitch follows the shell's motion and intensity
+                                                 {"motion", m_shell->motion()}, {"intensity", m_shell->intensity()}};
                     socket->write(QJsonDocument(QJsonObject::fromVariantMap(appearance)).toJson(QJsonDocument::Compact) + '\n');
                   };
                   connect(m_shell, &Shell::appearanceChanged, socket, send);
@@ -147,8 +149,9 @@ Control::Control(Shell *shell, QObject *parent)
                   m_shell->powerControl()->wake();    // the panel is dark (titan-gestured reads DRM)
                 else if (m_shell->navigationBlocked() && command != "status")
                   ok = false;
-                else if (command == "home" || command == "tasks" ||
-                         command == "settings" || command == "favorites")
+                else if (command == "settings")
+                  m_shell->openSettings();
+                else if (command == "home" || command == "tasks" || command == "favorites")
                   m_shell->presentPage(command);
                 else if (command == "appselect")
                   m_shell->appSelectKey();              // □: press — the recents, hold — home

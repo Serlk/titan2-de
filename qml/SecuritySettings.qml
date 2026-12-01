@@ -1,6 +1,8 @@
 import QtQuick
+import QtCore as QtCore
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 
 // Lock & fingerprint (LOCK-AUTH-spec.md §5), laid out as Android's "Security": the screen lock
 // (none / PIN / password) and the fingerprints. Nothing secret is kept by the shell: a PIN is
@@ -21,7 +23,8 @@ FocusScope {
         return false;
     }
     function said(message) { return message ? Theme.text(message) : ""; }
-    Component.onCompleted: fp.refresh()
+    // a section left in a failed enrollment comes back usable
+    Component.onCompleted: { if (fp.state === "failed" || fp.state === "done") fp.reset(); fp.refresh(); }
     Connections {
         target: root.power
         function onProtectionDone(ok) { if (ok && ["pinOn", "pin", "password", "none"].includes(root.page)) root.page = ""; }
@@ -99,7 +102,8 @@ FocusScope {
                 // fingerprints: Android's list, the add button, each finger removable
                 SectionLabel { text: Theme.text("fingerprints"); detail: String(root.fp.enrolled.length).padStart(2, "0"); Layout.fillWidth: true; Layout.topMargin: 6 }
                 TypeText {
-                    visible: !root.fp.available
+                    // no sensor; or a removal that did not happen (the reason)
+                    visible: !root.fp.available || (root.fp.state === "idle" && root.fp.error.length > 0)
                     text: Theme.text(root.fp.error || "fpNoService")
                     color: Theme.muted; font.pixelSize: Theme.small; wrapMode: Text.Wrap
                     Layout.fillWidth: true
@@ -117,7 +121,7 @@ FocusScope {
                             anchors.rightMargin: 6
                             spacing: 10
                             Glyph { name: "fingerprint"; color: Theme.accent }
-                            TypeText { text: root.fp.fingerName(modelData); font.family: Theme.display; Layout.fillWidth: true }
+                            TypeText { text: (root.fp.fingerNames[modelData] || modelData); font.family: Theme.display; Layout.fillWidth: true }
                             ControlButton {
                                 objectName: "fpRemove-" + modelData
                                 text: Theme.text("fpRemove")
@@ -150,7 +154,79 @@ FocusScope {
                     Layout.fillWidth: true
                 }
 
-                // what the lock screen shows (lock.toml, shared with Titan's lock screen)
+                // how the PIN is typed: after a swipe up or any key (the lock screen shows no PIN
+                // until then): the keyboard alone (just the field), the screen alone, or both
+                SectionLabel { text: Theme.text("lockPinInput"); Layout.fillWidth: true; Layout.topMargin: 6 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Repeater {
+                        model: ["keyboard", "screen", "both"]
+                        delegate: ControlButton {
+                            required property string modelData
+                            objectName: "pinInput-" + modelData
+                            text: Theme.text("lockPinInput_" + modelData)
+                            selected: lockSaved.pinInput === modelData
+                            Layout.fillWidth: true
+                            onClicked: lockSaved.pinInput = modelData
+                        }
+                    }
+                }
+                TypeText { text: Theme.text("lockPinInputHint"); color: Theme.muted; font.pixelSize: Theme.small; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                QtCore.Settings { id: lockSaved; category: "lock"; property string pinInput: "both" }
+
+                // the lock screen's look: the desktops' own settings (another desktop keeps them)
+                SectionLabel { text: Theme.text("lockLook"); Layout.fillWidth: true; Layout.topMargin: 6 }
+                TypeText {
+                    visible: root.power.lockLook.available === false
+                    text: Theme.text("lockLookUnavailable")
+                    color: Theme.warning; font.pixelSize: Theme.small; wrapMode: Text.Wrap; Layout.fillWidth: true
+                }
+                GridLayout {
+                    visible: root.power.lockLook.available === true
+                    columns: 2
+                    columnSpacing: 8
+                    rowSpacing: 6
+                    Layout.fillWidth: true
+                    Repeater {
+                        model: [{key: "clock24", label: "lockClock24"}, {key: "showDate", label: "lockShowDate"},
+                                {key: "showWeekday", label: "lockShowWeekday"}, {key: "notifications", label: "lockNotifications"}]
+                        delegate: ControlButton {
+                            required property var modelData
+                            objectName: "lockLook-" + modelData.key
+                            text: Theme.text(modelData.label)
+                            selected: root.power.lockLook[modelData.key] === true
+                            Layout.fillWidth: true
+                            onClicked: root.power.setLockLook(modelData.key, !selected)
+                        }
+                    }
+                }
+                RowLayout {
+                    visible: root.power.lockLook.available === true
+                    Layout.fillWidth: true
+                    ControlButton {
+                        objectName: "lockPictureLook"
+                        text: Theme.text("lockPictureLook")
+                        selected: !(root.power.lockLook.picture || "").length
+                        Layout.fillWidth: true
+                        onClicked: root.power.setLockLook("picture", "")
+                    }
+                    ControlButton {
+                        objectName: "lockPictureOwn"
+                        text: (root.power.lockLook.picture || "").length ? Theme.text("lockPictureOwn") + " · " + root.power.lockLook.picture.split("/").pop()
+                                                                         : Theme.text("lockPictureOwn") + "…"
+                        selected: (root.power.lockLook.picture || "").length > 0
+                        Layout.fillWidth: true
+                        onClicked: lockPicture.open()
+                    }
+                }
+                FileDialog {
+                    id: lockPicture
+                    title: Theme.text("lockPictureOwn")
+                    nameFilters: [Theme.text("pictures") + " (*.png *.jpg *.jpeg *.webp)"]
+                    onAccepted: root.power.setLockLook("picture", decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, "")))
+                }
+
+                // what the lock screen shows of notifications and music (lock.toml, shared with Titan's lock screen)
                 SectionLabel { text: Theme.text("lockScreenShows"); Layout.fillWidth: true; Layout.topMargin: 6 }
                 Repeater {
                     model: [{key: "privacy", label: "lockNotificationText", on: !root.power.lockPrivacy},
@@ -325,7 +401,7 @@ FocusScope {
                         delegate: ControlButton {
                             required property string modelData
                             objectName: "fpFinger-" + modelData
-                            text: root.fp.fingerName(modelData)
+                            text: (root.fp.fingerNames[modelData] || modelData)
                             selected: parent.parent.parent.chosen === modelData
                             onClicked: parent.parent.parent.chosen = modelData
                         }
@@ -370,7 +446,7 @@ FocusScope {
                     : root.fp.state === "done" ? "fpCompleted"
                     : root.fp.state === "failed" ? (root.fp.error || "fpEnrollFailed")
                     : root.fp.status || "fpTouch"
-                text: { const t = Theme.text(key); return t.indexOf("%1") >= 0 ? t.replace("%1", root.fp.fingerName(root.fp.finger)) : t; }
+                text: { const t = Theme.text(key); return t.indexOf("%1") >= 0 ? t.replace("%1", (root.fp.fingerNames[root.fp.finger] || root.fp.finger)) : t; }
                 color: root.fp.state === "failed" ? Theme.danger : root.fp.state === "done" ? Theme.success : Theme.ink
                 font.family: Theme.display
                 font.pixelSize: Theme.title
@@ -434,7 +510,7 @@ FocusScope {
             id: removeColumn
             width: parent.width
             spacing: 10
-            TypeText { text: Theme.text("fpRemoveAsk").replace("%1", root.fp.fingerName(root.confirmDelete)); width: parent.width; wrapMode: Text.Wrap; font.family: Theme.display }
+            TypeText { text: Theme.text("fpRemoveAsk").replace("%1", (root.fp.fingerNames[root.confirmDelete] || root.confirmDelete)); width: parent.width; wrapMode: Text.Wrap; font.family: Theme.display }
             Row {
                 width: parent.width
                 spacing: 6

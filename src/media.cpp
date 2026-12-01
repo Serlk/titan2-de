@@ -89,6 +89,21 @@ QVariantMap Media::current() const {
   return out;
 }
 
+QStringList Media::pausePlaying() {
+  QStringList paused;
+  for (auto it = m_players.cbegin(); it != m_players.cend(); ++it) {
+    if (!it.value()["playing"].toBool()) continue;
+    QDBusConnection::sessionBus().asyncCall(QDBusMessage::createMethodCall(it.key(), kPath, kPlayer, "Pause"));
+    paused << it.key();
+  }
+  return paused;
+}
+void Media::play(const QStringList &players) {
+  for (const auto &service : players)
+    if (m_players.contains(service))
+      QDBusConnection::sessionBus().asyncCall(QDBusMessage::createMethodCall(service, kPath, kPlayer, "Play"));
+}
+
 bool Media::action(const QString &name) {
   const auto now = current();
   if (now.isEmpty()) return false;

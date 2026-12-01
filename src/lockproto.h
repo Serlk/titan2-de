@@ -4,12 +4,26 @@
 // The secret itself is checked only by PAM, in a helper process (field-signal-lock --pam-helper).
 #pragma once
 #include <QDir>
+#include <QFileInfo>
+#include <QList>
+#include <QUrl>
+#include <algorithm>
 #include <QFile>
 #include <QMap>
 #include <QRegularExpression>
 #include <QString>
 
 namespace lockproto {
+
+// the lock screen's own picture from org.gnome.desktop.screensaver picture-uri: only a value the
+// person set (GNOME's default there is an animated .xml set), a file:// URI of a picture that is
+// there; "" means the look's own wallpaper
+inline QString ownLockPicture(const QString &uri, bool setByPerson) {
+  if (!setByPerson || !uri.startsWith("file://")) return {};
+  const QFileInfo file(QUrl(uri).toLocalFile());
+  static const QStringList pictures{"png", "jpg", "jpeg", "webp"};
+  return file.isFile() && pictures.contains(file.suffix().toLower()) ? file.absoluteFilePath() : QString();
+}
 
 inline QString configPath() {
   return qEnvironmentVariable("XDG_CONFIG_HOME", QDir::homePath() + "/.config") + "/titan/lock.toml";
@@ -180,5 +194,37 @@ inline const QStringList &fingers() {
   static const QStringList all{"right-index-finger", "right-thumb", "right-middle-finger", "right-ring-finger", "right-little-finger",
                                "left-index-finger", "left-thumb", "left-middle-finger", "left-ring-finger", "left-little-finger"};
   return all;
+}
+
+// ---------------------------------------------------------------- the unlock: idle, then the PIN
+// How the PIN is typed (Settings → Security; QSettings "lock/pinInput"): the keyboard only (a
+// swipe shows just the field), the screen only (an on-screen keypad; the keys do not type), or both.
+inline QString pinInputMode(const QString &stored) {
+  return stored == "keyboard" || stored == "screen" ? stored : QStringLiteral("both");
+}
+inline bool keypadShown(const QString &mode) { return mode != "keyboard"; }
+inline bool keysType(const QString &mode) { return mode != "screen"; }
+// the swipe up: how far, 0..1 of the way (a quarter of the height reveals)
+inline double swipeProgress(double up, double height) { return height <= 0 ? 0 : std::clamp(up / (height * 0.25), 0.0, 1.0); }
+inline bool swipeReveals(double up, double height, double velocityUp) {
+  return swipeProgress(up, height) >= 1.0 || (velocityUp > 900 && up > height * 0.08);
+}
+// The glitch under the moving lock: a few torn bands — never more than four, never louder than a
+// third — by how far it moved; none without motion. seed: the frame (the tears move).
+struct Band { double y, height, shift, alpha; };
+inline QList<Band> glitchBands(double progress, int seed, double width, double height, bool motion = true, bool quiet = false) {
+  QList<Band> bands;
+  if (!motion || progress <= 0.02 || width <= 0 || height <= 0) return bands;
+  const int count = quiet ? 1 : std::min(4, 1 + int(progress * 4));
+  quint32 r = quint32(seed) * 2654435761u + 0x9e3779b9u;
+  auto next = [&r] { r ^= r << 13; r ^= r >> 17; r ^= r << 5; return (r % 10000) / 10000.0; };
+  for (int i = 0; i < count; ++i) {
+    const double y = next() * height;
+    const double h = height * (0.006 + next() * 0.03);
+    const double shift = (next() - 0.5) * width * 0.12 * progress;
+    const double alpha = std::min(0.33, (quiet ? 0.12 : 0.18 + next() * 0.15) * progress);
+    bands << Band{y, h, shift, alpha};
+  }
+  return bands;
 }
 }  // namespace lockproto

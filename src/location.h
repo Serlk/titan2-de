@@ -7,6 +7,7 @@
 // typed city. Off unless the person switches it on (the "Location" tile or Settings).
 class Location : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Location")
   Q_PROPERTY(bool enabled READ enabled NOTIFY changed)
   Q_PROPERTY(bool available READ available NOTIFY changed)
   Q_PROPERTY(QString error READ error NOTIFY changed)

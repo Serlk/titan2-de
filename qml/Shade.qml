@@ -38,6 +38,16 @@ Window {
                                      "capture", "lock", "power", "settings"]
     Settings { id: saved; category: "shade"; property string tiles: ""; property string beforeNight: "standard"; property bool sliders: true
                property bool brightnessStrip: true; property bool volumeStrip: true; property bool stripsMigrated: false }
+    // the strips as Settings → Gestures left them: read again on every pull (that page writes the
+    // file through its own Settings object, or from the settings program — this one would keep
+    // the values it had at the start)
+    property bool brightnessStrip: saved.brightnessStrip
+    property bool volumeStrip: saved.volumeStrip
+    function readStrips() {
+        saved.sync();
+        brightnessStrip = String(saved.value("brightnessStrip", true)) !== "false";
+        volumeStrip = String(saved.value("volumeStrip", true)) !== "false";
+    }
     // the single switch of the first version becomes the two (once)
     Component.onCompleted: if (!saved.stripsMigrated) {
         if (!saved.sliders) { saved.brightnessStrip = false; saved.volumeStrip = false; }
@@ -152,7 +162,7 @@ Window {
                     available: h.available, section: "hotspot"};
         }
         case "location": return {glyph: "location", label: Theme.text("shadeLocation"), on: Shell.location.enabled,
-                                 available: Shell.location.available || Shell.location.enabled, section: "locale"};
+                                 available: Shell.location.available || Shell.location.enabled, section: "location"};
         case "saver": return {glyph: "saver", label: Theme.text("shadeSaver"), on: power.activeProfile === "power-saver",
                               available: (power.profiles || []).includes("power-saver"), section: "power"};
         case "record": return {glyph: "record", label: Theme.text(hw.recording ? "shadeRecording" : "shadeRecord"), on: hw.recording,
@@ -243,8 +253,9 @@ Window {
             if (Shell.shadeOpen) {
                 // what the tiles and sliders show: fresh on every pull
                 shade.devices.refresh("power");
-                if (saved.brightnessStrip) shade.devices.refresh("display");
-                if (saved.volumeStrip) shade.devices.refresh("audio");
+                shade.readStrips();
+                if (shade.brightnessStrip) shade.devices.refresh("display");
+                if (shade.volumeStrip) shade.devices.refresh("audio");
                 crtOff.stop(); swipeAway.stop();
                 shade.expanded = false; shade.editing = false; shade.pull = 0;
                 crt.xScale = 1; crt.yScale = 1; flash.opacity = 0;
@@ -551,7 +562,7 @@ Window {
                 }
                 LevelStrip {
                     objectName: "shadeBrightness"
-                    visible: saved.brightnessStrip && !!shade.backlight
+                    visible: shade.brightnessStrip && !!shade.backlight
                     Layout.fillWidth: true
                     label: "LUX"
                     from: 5
@@ -561,7 +572,7 @@ Window {
                 }
                 LevelStrip {
                     objectName: "shadeVolume"
-                    visible: saved.volumeStrip && !!shade.sink
+                    visible: shade.volumeStrip && !!shade.sink
                     Layout.fillWidth: true
                     label: "VOL"
                     value: shade.sink ? shade.sink.volume : 50

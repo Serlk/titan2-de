@@ -2,6 +2,7 @@ import QtQuick
 pragma Singleton
 
 QtObject {
+    id: theme
     // the intensity (Shell.intensity): quiet — transitions only fade, no decoding noise;
     // the texture is a whisper in calm and night ops; overdrive pushes the tear further
     readonly property bool quiet: !Shell.motion || Shell.intensity === "calm" || Shell.intensity === "nightops"
@@ -101,4 +102,38 @@ QtObject {
         return v !== undefined && v !== null ? v : key;
     }
 
+
+    // A call to the shell whose answer is wanted: done(value). In the shell at once; in the
+    // settings program (its Shell a remote copy, whose methods cannot return a value) through
+    // Shell.request, the answer coming with Shell.replied. target: "" (the shell) or one of its
+    // objects by name ("looks", "hotspot", "hardware", "fingerprint"). Every method with a
+    // result that a settings page calls goes through here, its result wanted or not.
+    // (the settings program alone has SettingsLines)
+    readonly property bool remote: typeof SettingsLines !== "undefined" && SettingsLines !== null
+    // the SIM lines (objects with their own actions): the shell's own, or in the settings
+    // program its remote copies (SettingsLines, src/settingsapp.cpp)
+    readonly property var simLines: remote ? SettingsLines.lines : (Shell.modem ? Shell.modem.lines : [])
+    property int callSerial: 0
+    property var callsPending: ({})
+    function call(target, method, args, done) {
+        args = args || [];
+        if (!remote) {
+            const object = target.length ? Shell[target] : Shell;
+            const value = object[method].apply(object, args);
+            if (done) done(value);
+            return;
+        }
+        const token = String(++callSerial);
+        if (done) callsPending[token] = done;
+        Shell.request(target, method, args, token);
+    }
+    property Connections replies: Connections {
+        target: theme.remote ? Shell : null
+        function onReplied(token, value) {
+            const done = theme.callsPending[token];
+            if (!done) return;
+            delete theme.callsPending[token];
+            done(value);
+        }
+    }
 }

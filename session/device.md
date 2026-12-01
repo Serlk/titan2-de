@@ -243,6 +243,33 @@ the window / open, a new window (once), **Many windows** (the per-program choice
 shell's settings as `windows/<desktop-id>`), close the window(s). After a launch, if the shell is
 still in front, it raises the program's new window itself (1.5 s), or its old one (4 s).
 
+## Bluetooth, program audio, the panel's marks
+
+Bluetooth goes through KF6 BluezQt (`bluez-qt`, as in Plasma Mobile; optional at build time —
+without it Settings shows Bluetooth unavailable). On the phone the shell is BlueZ's default pairing agent (registered again when bluetoothd
+restarts; never in a desktop's nested session). A device paired from the shell is trusted at
+once, so headphones that connect by themselves get their audio profiles without a question; a
+paired, untrusted device asking for a profile gets a notification (allow, always = trusted,
+refuse). A Bluetooth output that appears becomes the default output. While searching, the shell
+holds t2-powerd's `bt-scan` sleep lease (`/run/t2-powerd.sock`).
+
+**Settings → Sound → Application audio**: each playing (or earlier bound) program has an output —
+as the system, or one device. A bound program stays there when the default output changes, and
+goes back when its device returns (`pactl move-sink-input`; rules in the shell's settings).
+
+The panel shows ᛒ while a device is connected, a small battery for each that reports one (with
+headphones beside an audio device), a camera mark while a camera is in use — a PipeWire camera node running (events; the programs
+from its links) or a sensor powered (`runtime_status` of the profile's `camera.sensors`, read
+every 1.5 s with the screen on; WirePlumber keeps every `/dev/video*` open, so "open" means nothing) —
+and a location mark while the GNSS receiver is on (the device's GNSS service, `org.titan2.Gnss1`:
+`ReceiverState` by its signals; without it the profile's `location.gnssSocket` clients in
+`/proc/net/unix`, or GeoClue's `InUse`).
+
+**Settings → Location**: the shell's own use of the position (weather, sunset); the receiver's
+state, time to first fix and listeners; the satellites by system and on a sky map; the A-GPS
+files, the last update, "update now" and "over mobile data"; the clock; for developers the chip,
+engine and hot/warm/cold starts. Nothing here switches the receiver on.
+
 ## Calls and notifications
 
 During a call (not while it rings in, not on the speaker) the proximity sensor is claimed from
@@ -430,3 +457,21 @@ the system's (spec §6); without them the settings say what is missing.
 
 `--daemonize` returns once the screen is locked (Settings → Session → Lock, the power key,
 idle). A second instance exits at once.
+
+## Settings, a program of its own
+
+Settings is `field-signal-settings` (its own window and place in the recents): the shell's own
+settings pages over the running shell's objects (Qt Remote Objects; `FIELD_SIGNAL_REMOTE`, a
+socket beside the control socket, this user only). Every way into Settings — the shade's tiles,
+"settings brightness" on home, the panel, notifications, the grid — goes through
+`Shell::openSettings(target)`: an open window comes forward at the target. Back at the list
+closes it. Without Qt Remote Objects Settings stays a page of the shell.
+
+**Network** covers what nm-applet, GNOME and Plasma do: connectivity and the captive-portal
+sign-in (also as a notification), networking and the connectivity check, Wi-Fi with saved
+networks connecting at a tap, 802.1X (PEAP, TTLS, TLS, PWD), hidden and Enhanced Open networks,
+wired links, a profile in full (live details, its password, autoconnect and priority, metered,
+MAC address, DNS over TLS, VPN with it, all users, band/BSSID, MTU, 802.1X, IPv4/IPv6 with
+routes, "only for resources on this network") applied to a live link at once, VPN files and
+WireGuard by hand, and the proxy (GNOME's settings, and the environment of programs the shell
+starts). Secrets never go on a command line.

@@ -9,6 +9,7 @@
 // when the session cannot be registered) the session starts the system's agent instead.
 class PolkitAgent : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::PolkitAgent")
   Q_PROPERTY(bool active READ active NOTIFY changed)
   Q_PROPERTY(QString message READ message NOTIFY changed)      // what is asked, from the action
   Q_PROPERTY(QString prompt READ prompt NOTIFY changed)        // "Password:" etc.

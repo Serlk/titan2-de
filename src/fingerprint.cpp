@@ -146,18 +146,29 @@ void Fingerprint::enroll(const QString &finger, const QString &pin) {
   m_stage = 0;
   m_status.clear();
   m_error.clear();
-  auto start = [this] {
+  // this enrollment's own number: answers that arrive after a cancel (the claim, the unlock)
+  // give the sensor back instead of starting what the person stopped
+  const int attempt = ++m_attempt;
+  auto start = [this, attempt] {
+    if (attempt != m_attempt) return;
     setState("enrolling");
     call(Device, "EnrollStart", {m_finger}, {}, [this](const QString &e) { fail(e); });
   };
   setState(m_extension ? "unlocking" : "enrolling");
-  call(Device, "Claim", {m_user}, [this, pin, start](const QDBusMessage &) {
+  call(Device, "Claim", {m_user}, [this, pin, start, attempt](const QDBusMessage &) {
+    if (attempt != m_attempt) { call(Device, "Release", {}, {}, {}); return; }
     m_claimed = true;
     if (!m_extension) { start(); return; }
-    call(Titan, "EnrollUnlock", {pin, UnlockSeconds}, [this, start](const QDBusMessage &) {
+    call(Titan, "EnrollUnlock", {pin, UnlockSeconds}, [this, start, attempt](const QDBusMessage &) {
+      if (attempt != m_attempt) {
+        call(Titan, "EnrollLock", {}, {}, {});
+        if (m_claimed) { call(Device, "Release", {}, {}, {}); m_claimed = false; }
+        return;
+      }
       m_unlocked = true;
       start();
-    }, [this](const QString &e) {
+    }, [this, attempt](const QString &e) {
+      if (attempt != m_attempt) return;
       // a wrong PIN is the likely reason the enrollment stays closed
       const auto name = e.section('|', 0, 0), message = e.section('|', 1);
       m_error = name.endsWith("PermissionDenied") || message.contains("PIN", Qt::CaseInsensitive) || message.contains("gatekeeper", Qt::CaseInsensitive)
@@ -180,7 +191,9 @@ void Fingerprint::enrollStatus(const QString &result, bool done) {
 }
 
 void Fingerprint::cancel() {
-  if (m_state == "enrolling" || m_state == "unlocking") finish("idle");
+  if (m_state != "enrolling" && m_state != "unlocking") return;
+  ++m_attempt;          // what is still on its way for this enrollment is let go
+  finish("idle");
 }
 
 void Fingerprint::reset() {
@@ -200,6 +213,16 @@ void Fingerprint::remove(const QString &finger) {
       m_claimed = false;
       setState("idle");
       refresh();
-    }, [this](const QString &e) { fail(e); });
-  }, [this](const QString &e) { fail(e); });
+    }, [this](const QString &e) { removeFailed(e); });
+  }, [this](const QString &e) { removeFailed(e); });
+}
+
+// a removal that did not happen (the lock screen holds the sensor): said on the page, and the
+// page stays usable — the "failed" state of an enrollment left every button dead
+void Fingerprint::removeFailed(const QString &error) {
+  if (m_claimed) { call(Device, "Release", {}, {}, {}); m_claimed = false; }
+  const auto key = errorKey(error.section('|', 0, 0), error.section('|', 1));
+  m_error = key.isEmpty() || key == "fpUnknown" ? error.section('|', 1) : key;
+  setState("idle");
+  refresh();
 }

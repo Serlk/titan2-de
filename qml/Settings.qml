@@ -18,6 +18,7 @@ FocusScope {
         {id: "mobile", icon: "sim", title: "mobileSettings", hint: "mobileHint"},
         {id: "vpn", icon: "shield", title: "vpnSettings", hint: "vpnHint"},
         {id: "bluetooth", icon: "bluetooth", title: "bluetoothSettings", hint: "bluetoothHint"},
+        {id: "location", icon: "location", title: "locationSettings", hint: "locationSettingsHint"},
         {id: "notifications", icon: "notes", title: "notificationsSettings", hint: "notificationsHint"},
         {id: "audio", icon: "audio", title: "audioSettings", hint: "audioHint"},
         {id: "display", icon: "display", title: "displaySettings", hint: "displayHint"},
@@ -46,6 +47,8 @@ FocusScope {
         {id: "mobile", label: "SIM-карты|SIM cards", words: "sim сим симка две основная primary pin puk оператор operator"},
         {id: "vpn", label: "VPN|VPN", words: "vpn впн wireguard openvpn туннель tunnel"},
         {id: "bluetooth", label: "Bluetooth|Bluetooth", words: "bluetooth блютуз наушники headphones сопряжение pair"},
+        {id: "location", label: "Местоположение|Location", words: "местоположение геолокация gps gnss глонасс спутники приёмник location satellites receiver"},
+        {id: "location", label: "A-GPS|A-GPS", words: "agps a-gps epo qepo ускорение первый фикс assistance fix"},
         {id: "notifications", label: "Не беспокоить|Do not disturb", words: "не беспокоить dnd тишина quiet do not disturb"},
         {id: "notifications", label: "Режим звонка|Ringer mode", words: "звонок мелодия вибрация без звука ringer ringtone vibrate silent"},
         {id: "notifications", label: "Баннеры и звук уведомлений|Banners and sounds", words: "баннер уведомления звук banner notification sound"},
@@ -54,13 +57,13 @@ FocusScope {
         {id: "display", label: "Яркость|Brightness", words: "яркость подсветка brightness backlight"},
         {id: "display", label: "Автояркость|Automatic brightness", words: "автояркость датчик света auto brightness light sensor adaptive"},
         {id: "display", label: "Масштаб и разрешение|Scale and resolution", words: "масштаб разрешение экран scale resolution output dpi"},
-        {id: "display", label: "Погода: город|Weather city", words: "погода город weather city"},
-        {id: "appearance", label: "Режим: Calm, Overdrive, Night Ops|Mode: Calm, Overdrive, Night ops", words: "режим calm standard overdrive night ops ночь спокойный глитч glitch intensity"},
-        {id: "appearance", label: "Палитра|Palette", words: "палитра цвет тема красный янтарный palette color theme red amber phosphor"},
-        {id: "appearance", label: "Стиль|Style", words: "стиль hardline raster relay style"},
-        {id: "appearance", label: "Мерцание текстуры|Texture flicker", words: "мерцание зерно шум текстура батарея flicker grain noise texture battery"},
-        {id: "appearance", label: "Анимации и текстура|Motion and texture", words: "анимации движение текстура эффекты motion animation texture effects"},
-        {id: "appearance", label: "Размер текста|Text size", words: "шрифт текст размер крупнее font text size larger"},
+        {id: "locale", label: "Погода: город|Weather city", words: "погода город weather city"},
+        {id: "appearance/tune", label: "Режим: Calm, Overdrive, Night Ops|Mode: Calm, Overdrive, Night ops", words: "режим calm standard overdrive night ops ночь спокойный глитч glitch intensity"},
+        {id: "appearance/tune", label: "Палитра|Palette", words: "палитра цвет тема красный янтарный palette color theme red amber phosphor"},
+        {id: "appearance/tune", label: "Стиль|Style", words: "стиль hardline raster relay style"},
+        {id: "appearance/tune", label: "Мерцание текстуры|Texture flicker", words: "мерцание зерно шум текстура батарея flicker grain noise texture battery"},
+        {id: "appearance/tune", label: "Анимации и текстура|Motion and texture", words: "анимации движение текстура эффекты motion animation texture effects"},
+        {id: "appearance/tune", label: "Размер текста|Text size", words: "шрифт текст размер крупнее font text size larger"},
         {id: "panel", label: "Верхняя панель|Top panel", words: "панель часы дата сигнал panel clock date signal"},
         {id: "gestures", label: "Свайпы с краёв|Edge swipes", words: "жесты свайп края назад домой недавние gestures swipe edges back home recent"},
         {id: "gestures", label: "Ползунки в шторке|Shade sliders", words: "шторка ползунки яркость громкость shade sliders brightness volume"},
@@ -128,7 +131,7 @@ FocusScope {
         if (tab.length) Qt.callLater(() => { if (content.item && content.item.tab !== undefined) content.item.tab = tab; });
         service.clearMessage();
         if (id === "notifications") Shell.notifications.markRead();
-        if (!["appearance", "notifications", "keyboard", "panel", "accessibility", "updates", "backup", "gestures", "security", "hotspot"].includes(id)) service.refresh(id === "vpn" ? "network" : id);
+        if (!["appearance", "notifications", "keyboard", "panel", "accessibility", "updates", "backup", "gestures", "security", "hotspot", "location"].includes(id)) service.refresh(id === "vpn" ? "network" : id);
         if (id === "mobile") service.refresh("network");
     }
     function ask(action, args, title, hint, fields, danger) {
@@ -149,7 +152,9 @@ FocusScope {
             IconButton {
                 glyph: "back"
                 text: Theme.text("back")
-                onClicked: root.section = ""
+                // the page's own way back first (a fingerprint enrollment is cancelled, a dialog
+                // closed), as the back key does
+                onClicked: root.back()
             }
             TypeText {
                 text: {
@@ -162,8 +167,7 @@ FocusScope {
             }
             ControlButton {
                 text: Theme.text("refresh")
-                visible: !["appearance", "notifications", "keyboard", "panel", "accessibility", "updates", "backup", "gestures", "security", "hotspot"].includes(root.section)
-                enabled: !service.busy
+                visible: !["appearance", "notifications", "keyboard", "panel", "accessibility", "updates", "backup", "gestures", "security", "hotspot", "location"].includes(root.section)
                 onClicked: {
                     service.refresh(root.section === "vpn" ? "network" : root.section);
                     if (root.section === "mobile") service.refresh("network");
@@ -221,17 +225,35 @@ FocusScope {
                   : root.section === "security" ? "SecuritySettings.qml"
                   : root.section === "keyboard" ? "KeyboardSettings.qml"
                   : root.section === "hotspot" ? "HotspotSettings.qml"
+                  : root.section === "location" ? "LocationSettings.qml"
+                  : root.section === "network" || root.section === "vpn" ? "NetworkSettings.qml"
                   : root.section === "panel" ? "PanelSettings.qml" : "DeviceSettings.qml"
             onLoaded: {
-                if (!["appearance", "keyboard", "panel", "accessibility", "updates", "backup", "gestures", "security", "hotspot"].includes(root.section)) {
+                if (!["appearance", "keyboard", "panel", "accessibility", "updates", "backup", "gestures", "security", "hotspot", "location"].includes(root.section)) {
                     item.controller = root;
                     item.section = Qt.binding(() => root.section);
                 }
             }
         }
+        // the last word of an action fades: a success in 8 s, a failure in 20
+        Timer {
+            id: messageFade
+            interval: ["settingsApplied", "openedSession", "settingsProfileCreated"].includes(service.message) ? 8000 : 20000
+            property string shown: ""
+            onTriggered: service.clearMessage()
+        }
+        Connections {
+            target: service
+            function onChanged() {
+                if (service.message === messageFade.shown) return;
+                messageFade.shown = service.message;
+                if (service.message.length) messageFade.restart(); else messageFade.stop();
+            }
+        }
         TypeText {
+            objectName: "settingsMessage"
             visible: service.busy || service.message.length > 0
-            text: Theme.text(service.busy ? "settingsWorking" : service.message)
+            text: Theme.text(service.busy && !service.message.length ? "settingsWorking" : service.message)
             font.pixelSize: Theme.small
             wrapMode: Text.Wrap
             Layout.fillWidth: true
@@ -251,8 +273,7 @@ FocusScope {
         property var arguments: ({})
         onSubmitted: values => {
             if (action === "wifiHotspot" && values.ssid) hotspotName.name = values.ssid;   // the shade's hotspot tile
-            service.perform(action, Object.assign({}, arguments, values));
-            if (service.busy) close();
+            root.submit(editor, action, Object.assign({}, arguments, values));
         }
     }
     QtCore.Settings { id: hotspotName; category: "hotspot"; property string name: "Field Signal" }
@@ -264,12 +285,28 @@ FocusScope {
         property var arguments: ({})
         onSubmitted: values => {
             Shell.flushNote();
-            service.perform(action, arguments);
-            if (service.busy) close();
+            root.submit(confirmation, action, arguments);
         }
+    }
+    // A form closes once its action is taken (started, done, or that target busy already); with
+    // a wrong value it stays, saying so. The answer is Devices.performed — in the settings
+    // program the call reaches the shell after the press, so nothing is read at once.
+    function actionKey(action, args) { return args.id || args.device || action; }
+    function submit(form, action, args) {
+        // the power menu's restart and power-off (the phone: no logind), with its countdown
+        if (action.startsWith("power:")) { Shell.powerManager.choose(action.slice(6)); form.close(); return; }
+        form.waiting = actionKey(action, args);
+        service.perform(action, args);
     }
     Connections {
         target: service
+        function onPerformed(key, result) {
+            for (const form of [editor, confirmation]) {
+                if (form.waiting !== key) continue;
+                form.waiting = "";
+                if (result !== "invalid") form.close();
+            }
+        }
         function onProfileLoaded(p) {
             if (!p.available) return;
             root.ask("profileIp", {id: p.uuid}, "ipSettings", "ipHint", [

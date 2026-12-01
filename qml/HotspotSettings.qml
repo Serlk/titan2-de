@@ -38,7 +38,7 @@ FocusScope {
     function save() {
         const values = {ssid: ssidField.text, band: root.band, hidden: root.hiddenNet, vpn: root.vpn};
         if (passwordField.edited && passwordField.text !== hotspot.password) values.password = passwordField.text;
-        if (hotspot.configure(values)) passwordField.edited = false;
+        Theme.call("hotspot", "configure", [values], ok => { if (ok) passwordField.edited = false; });
     }
     readonly property bool dirty: ssidField.text !== hotspot.ssid || band !== hotspot.band || hiddenNet !== hotspot.hidden
                                   || vpn !== hotspot.vpn || (passwordField.edited && passwordField.text !== hotspot.password)

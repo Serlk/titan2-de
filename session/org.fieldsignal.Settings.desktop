@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[ru]=Настройки
+Comment=Field / Signal settings
+Comment[ru]=Настройки Field / Signal
+Exec=field-signal-settings %U
+Icon=preferences-system
+Categories=Settings;System;
+NoDisplay=true
+SingleMainWindow=true
+StartupWMClass=org.fieldsignal.Settings
+X-Field-Signal-Shell=true

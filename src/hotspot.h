@@ -20,6 +20,7 @@
 
 class Hotspot : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Hotspot")
   Q_PROPERTY(bool available READ available NOTIFY changed)        // NetworkManager and a Wi-Fi device that can be an AP
   Q_PROPERTY(bool configured READ configured NOTIFY changed)      // the profile exists
   Q_PROPERTY(QString state READ state NOTIFY changed)             // off | vpn (bringing the VPN up) | starting | on | stopping
@@ -77,6 +78,7 @@ private:
   void evaluate();
   void activate();
   void startProfile();
+  void deactivate(const QString &active);
   void fail(const QString &key);
   void save();
   void readClients();
@@ -97,5 +99,6 @@ private:
   bool m_hidden = false;
   int m_clients = -1;
   QString m_phase;                               // "" | vpn | starting | stopping | restart
+  bool m_cancel = false;   // switched off while starting: stopped once NetworkManager names it
   bool m_startedVpn = false;                     // the VPN was brought up by the hotspot
 };

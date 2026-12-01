@@ -62,6 +62,13 @@ if [ ! -x "$prefix/libexec/field-signal/polkit-agent-builtin" ]; then
         [ -n "$agent" ] && [ -x "$agent" ] && { supervise polkit-agent "$agent" & break; }
     done
 fi
+# Bluetooth media: the playing program's track (title, artist, position) for a car or headphones.
+# BlueZ's mpris-proxy registers the session's MPRIS players with BlueZ (AVRCP target); without it
+# a car gets volume and the play/next buttons, but no track. Installed with an XDG autostart entry,
+# which this session does not run. No -e: the car's own player is not made an MPRIS one here.
+if command -v mpris-proxy >/dev/null 2>&1 && ! pgrep -u "$(id -u)" -x mpris-proxy >/dev/null 2>&1; then
+    supervise mpris-proxy mpris-proxy &
+fi
 # a keyboard with letters among the input devices, or a device profile that has one
 physical_keyboard() { "$FIELD_SIGNAL_CTL" has-keyboard; }
 # Locked from the first frame, as the phone's session always was (protection: ~/.config/titan/lock.toml)

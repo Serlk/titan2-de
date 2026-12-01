@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "telephony.h"
 #include "tomlfile.h"
 #include <QDateTime>
@@ -6,6 +7,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
+#include <QSettings>
+#include "../pwmonitor.h"
 
 namespace phone {
 namespace {
@@ -20,7 +24,8 @@ const QString kGsmExtended = QString::fromUtf8("^{}\\[~]|€\f");
 Telephony::Telephony(Modems *modems, History *history, Contacts *contacts, Notifications *notifications,
                      std::function<QString(const QString &)> tr, bool enabled, QObject *parent)
     : QObject(parent), m_modems(modems), m_history(history), m_contacts(contacts), m_notifications(notifications),
-      m_tr(std::move(tr)), m_enabled(enabled) {
+      m_tr(std::move(tr)), m_enabled(enabled), m_audio(new CallAudio(this, enabled)) {
+  connect(m_audio, &CallAudio::changed, this, &Telephony::changed);
   m_ringTimer.setInterval(RingRepeatMs);
   connect(&m_ringTimer, &QTimer::timeout, this, [this] {
     if (!m_silenced) ring(true);
@@ -127,7 +132,15 @@ void Telephony::ring(bool on) {
   auto file = m_ringSlot > 1 ? pref("phone", "ringtone_sim" + QString::number(m_ringSlot), "") : QString();
   if (file.isEmpty() || !QFileInfo::exists(file)) file = pref("phone", "ringtone", "");
   if (file.isEmpty() || !QFileInfo::exists(file)) file = kRingtone;
-  m_ringtone.start("pw-play", {file});
+  // into the phone's own speaker, never the default output: with headphones chosen for music the
+  // tone would ring in them over the headset's own ring (BT-CALLS-for-DE.md §5.2)
+  m_ringtone.setProgram("pw-play");
+  m_ringtone.setArguments({file});
+  PwMonitor::dump(this, [this, file](const QByteArray &dump) {
+    if (!m_ringing || m_silenced || m_ringtone.state() != QProcess::NotRunning) return;
+    const auto speaker = CallAudio::builtinSink(dump);
+    m_ringtone.start("pw-play", speaker.isEmpty() ? QStringList{file} : QStringList{"--target", speaker, file});
+  });
 }
 
 int Telephony::otherBusySlot(int slot) const {
@@ -195,6 +208,10 @@ void Telephony::reconcile() {
           }
           continue;   // an old terminated call (the shell restarted): not ours to log
         }
+        // a call this shell did not create, outgoing and not started: a headset or a car dialled
+        // (ATD; PipeWire only creates it) — the shell starts it (BT-CALLS-for-DE.md §5.3)
+        if (!call["incoming"].toBool() && state == e.call("unknown") && !line->dialPending())
+          startHeadsetCall(line, path);
         m_records[path] = {m_history->startCall(call["Number"].toString(), call["incoming"].toBool(), line->slot(),
                                                 line->iccid()),
                            line->slot(), false};
@@ -255,10 +272,15 @@ void Telephony::reconcile() {
   if (path != m_activePath) {
     m_activePath = path;
     m_activeSince = 0;
-    m_speaker = false;
     if (!path.isEmpty()) {
-      probeSpeaker();
+      if (!m_audio->inCall()) {
+        Q_EMIT callAudioBegan();       // music pauses before the voice may move (§9)
+        m_audio->begin(emergency(call["Number"].toString()));
+      }
       Q_EMIT showCall();
+    } else if (m_audio->inCall()) {
+      m_audio->end();
+      Q_EMIT callAudioEnded();
     }
     Q_EMIT changed();
   }
@@ -437,49 +459,44 @@ QVariantMap Telephony::smsInfo(const QString &text) {
   return {{"chars", units}, {"parts", parts}, {"perPart", perPart}, {"left", left}, {"unicode", unicode}};
 }
 
-// Titan 2 (titan-phone audio_route): the call's sound is hardware (modem ⇄ codec), PipeWire
-// only owns the codec card's UCM profiles: "Voice Call (Earpiece, Mic)" at the ear,
-// "Voice Call (Mic, Speaker)" loud. WirePlumber enters/leaves Voice Call; the speaker
-// button switches between those two profiles.
-Telephony::Route Telephony::voiceRoute(const QByteArray &pwDump, bool speaker) {
-  const QString want = speaker ? "Speaker" : "Earpiece";
-  for (const auto &value : QJsonDocument::fromJson(pwDump).array()) {
-    const auto object = value.toObject();
-    if (object["type"].toString() != "PipeWire:Interface:Device") continue;
-    for (const auto &p : object["info"].toObject()["params"].toObject()["EnumProfile"].toArray()) {
-      const auto profile = p.toObject();
-      const auto label = profile["description"].toString() + ' ' + profile["name"].toString();
-      if (label.contains("Voice Call", Qt::CaseInsensitive) && label.contains(want, Qt::CaseInsensitive))
-        return {object["id"].toInt(), profile["index"].toInt(), profile["description"].toString()};
-    }
-  }
-  return {};
+// The call's sound: CallAudio (the system's org.titan2.CallAudio1, else the built-in card's
+// Voice Call profiles)
+bool Telephony::speakerAvailable() const {
+  for (const auto &r : m_audio->routes())
+    if (r.toMap()["id"] == "speaker" && r.toMap()["available"].toBool()) return true;
+  return false;
 }
-void Telephony::probeSpeaker() {
-  auto *dump = new QProcess(this);
-  connect(dump, &QProcess::finished, this, [this, dump] {
-    const auto out = dump->readAllStandardOutput();
-    dump->deleteLater();
-    const bool available = voiceRoute(out, true).device >= 0 && voiceRoute(out, false).device >= 0;
-    if (available != m_speakerAvailable) {
-      m_speakerAvailable = available;
-      Q_EMIT changed();
-    }
-  });
-  dump->start("pw-dump", {});
+void Telephony::setSpeaker(bool on) { setRoute(on ? "speaker" : "earpiece"); }
+void Telephony::setRoute(const QString &id) {
+  if (m_enabled) m_audio->setRoute(id, true);
 }
-void Telephony::setSpeaker(bool on) {
-  if (!m_enabled || m_activePath.isEmpty()) return;
-  auto *dump = new QProcess(this);
-  connect(dump, &QProcess::finished, this, [this, dump, on] {
-    const auto route = voiceRoute(dump->readAllStandardOutput(), on);
-    dump->deleteLater();
-    if (route.device < 0) return;
-    QProcess::startDetached("pw-cli", {"s", QString::number(route.device), "Profile",
-                                       QString("{ index: %1, save: false }").arg(route.index)});
-    m_speaker = on;
-    Q_EMIT changed();
+void Telephony::setMicMuted(bool muted) {
+  if (m_enabled) m_audio->setMicMuted(muted);
+}
+void Telephony::stepCallVolume(int direction) {
+  if (m_enabled) m_audio->stepVolume(direction);
+}
+void Telephony::refreshRoutes() {
+  if (m_enabled) m_audio->refresh();
+}
+void Telephony::dismissAudioNotice() { m_audio->dismissNotice(); }
+
+// A headset's or a car's dialling (§5.3): started 300 ms later if it still waits (a manual
+// `mmcli --voice-create-call` starts its own); not while the other SIM talks, and not when the
+// person turned it off — an emergency number always
+void Telephony::startHeadsetCall(Line *line, const QString &path) {
+  QPointer<Line> alive(line);
+  QTimer::singleShot(300, this, [this, alive, path] {
+    if (!alive) return;
+    const auto call = alive->calls().value(path);
+    if (call.isEmpty() || call["State"].toInt() != m_modems->enums().call("unknown")) return;
+    const auto number = call["Number"].toString();
+    const bool allowed = QSettings("FieldSignal", "Prototype").value("phone/headsetDial", true).toBool();
+    if (!emergency(number) && (otherBusySlot(alive->slot()) || !allowed)) {
+      alive->deleteCall(path);
+      return;
+    }
+    alive->start(path);
   });
-  dump->start("pw-dump", {});
 }
 } // namespace phone

@@ -28,17 +28,16 @@ ColumnLayout {
                 ControlButton {
                     Layout.fillWidth: true
                     text: Theme.text(modelData.active ? "disconnect" : "connect")
-                    enabled: !service.busy
+                    working: service.pending[modelData.uuid] !== undefined
                     onClicked: service.perform(modelData.active ? "connectionDown" : root.kind === "mobile" ? "mobileUse" : "connectionUp", {id: modelData.uuid})
                 }
                 ControlButton {
                     text: Theme.text("credentials")
-                    enabled: !service.busy && ["vpn", "802-11-wireless", "gsm"].includes(modelData.type)
+                    enabled: ["vpn", "802-11-wireless", "gsm"].includes(modelData.type)
                     onClicked: root.controller.ask("connectionUp", {id: modelData.uuid, secretKey: modelData.type === "vpn" ? "vpn.secrets.password" : modelData.type === "gsm" ? "gsm.password" : "802-11-wireless-security.psk"}, "credentials", "credentialsHint", [{key: "password", label: Theme.text("password"), secret: true}])
                 }
                 ControlButton {
                     text: "IP / DNS"
-                    enabled: !service.busy
                     onClicked: service.inspectProfile(modelData.uuid)
                 }
             }
@@ -48,13 +47,12 @@ ColumnLayout {
                     text: Theme.text("autoConnect") + " · " + Theme.text(modelData.autoconnect ? "on" : "off")
                     Layout.fillWidth: true
                     selected: modelData.autoconnect
-                    enabled: !service.busy && !["vpn", "wireguard"].includes(modelData.type)
+                    enabled: !["vpn", "wireguard"].includes(modelData.type)
                     onClicked: service.perform("autoconnect", {id: modelData.uuid, enabled: !modelData.autoconnect})
                 }
                 ControlButton {
                     text: Theme.text("forget")
                     destructive: true
-                    enabled: !service.busy
                     onClicked: root.controller.confirm("connectionDelete", {id: modelData.uuid}, "forget", "forgetConnectionHint")
                 }
             }

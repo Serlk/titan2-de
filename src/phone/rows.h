@@ -3,6 +3,7 @@
 namespace phone {
 class Rows : public QAbstractListModel {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Rows")
   Q_PROPERTY(int count READ count NOTIFY changed)
 public:
   explicit Rows(QObject *parent = nullptr) : QAbstractListModel(parent) {}

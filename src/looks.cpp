@@ -159,11 +159,21 @@ bool Looks::store(const QString &id, const QVariantMap &look) {
   return save(data) == id;
 }
 
+// another look shows this picture too (a copy of a look keeps its wallpaper's path; pictures are
+// stored once, named by their content): it stays on disk
+bool Looks::wallpaperShared(const QString &path, const QString &exceptId) const {
+  for (const auto &v : all()) {
+    const auto look = v.toMap();
+    if (look.value("id").toString() != exceptId && look.value("wallpaper").toString() == path) return true;
+  }
+  return false;
+}
+
 bool Looks::resetBuiltin(const QString &id) {
   if (!modified(id)) return false;
   const auto overlay = readJson(overlayOf(id));
   const auto wallpaper = overlay.value("wallpaper").toMap().value("path").toString();
-  if (wallpaper.startsWith(wallpaperDirectory() + '/')) QFile::remove(wallpaper);
+  if (wallpaper.startsWith(wallpaperDirectory() + '/') && !wallpaperShared(wallpaper, id)) QFile::remove(wallpaper);
   const bool ok = QFile::remove(overlayOf(id));
   Q_EMIT changed();
   return ok;
@@ -245,7 +255,7 @@ bool Looks::remove(const QString &id) {
   const auto look = get(id);
   // its wallpaper goes too when it lives among the looks' own copies
   const auto wallpaper = look.value("wallpaper").toMap().value("path").toString();
-  if (wallpaper.startsWith(wallpaperDirectory() + '/')) QFile::remove(wallpaper);
+  if (wallpaper.startsWith(wallpaperDirectory() + '/') && !wallpaperShared(wallpaper, id)) QFile::remove(wallpaper);
   const bool ok = QFile::remove(fileOf(id));
   Q_EMIT changed();
   return ok;

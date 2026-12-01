@@ -8,6 +8,7 @@
 // uptime. Sampled from /proc and /sys every 2 s, only while someone looks (setActive).
 class SystemMonitor : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::SystemMonitor")
   Q_PROPERTY(QVariantMap state READ state NOTIFY changed)
   Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
 public:

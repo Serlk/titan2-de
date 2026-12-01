@@ -6,45 +6,27 @@
 #include <QVariantMap>
 #include <QtDBus>
 #include <functional>
+#include <memory>
+#include "bluetooth.h"
 
 using DBusInterfaces = QMap<QString, QVariantMap>;
 using DBusObjects = QMap<QDBusObjectPath, DBusInterfaces>;
 Q_DECLARE_METATYPE(DBusInterfaces)
 Q_DECLARE_METATYPE(DBusObjects)
 
-class PairingAgent : public QObject, protected QDBusContext {
-  Q_OBJECT
-  Q_CLASSINFO("D-Bus Interface", "org.bluez.Agent1")
-public:
-  explicit PairingAgent(QObject *parent = nullptr);
-  QString expectedDevice;
-  QVariantMap prompt;
-  void answer(bool accept, const QString &value = {});
-  void reset();
-Q_SIGNALS:
-  void changed();
-public Q_SLOTS:
-  void Release();
-  QString RequestPinCode(const QDBusObjectPath &device);
-  uint RequestPasskey(const QDBusObjectPath &device);
-  void DisplayPinCode(const QDBusObjectPath &device, const QString &pin);
-  void DisplayPasskey(const QDBusObjectPath &device, uint passkey, ushort entered);
-  void RequestConfirmation(const QDBusObjectPath &device, uint passkey);
-  void RequestAuthorization(const QDBusObjectPath &device);
-  void AuthorizeService(const QDBusObjectPath &device, const QString &uuid);
-  void Cancel();
-private:
-  void request(const QDBusObjectPath &, const QString &, const QString & = {}, bool reply = true);
-  QDBusMessage m_pending;
-  bool m_waiting = false;
-  QTimer m_timeout;
-};
-
 class Devices : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Devices")
   Q_PROPERTY(QVariantMap data READ data NOTIFY changed)
   Q_PROPERTY(QVariantMap displayTrial READ displayTrial NOTIFY changed)
+  // something runs (the footer's "working…"); what: pending, target → action. An action runs per
+  // target (a device, a profile, an adapter; else the action itself): a long Wi-Fi or Bluetooth
+  // connection holds only its own buttons, and a second press on it is told, not dropped
   Q_PROPERTY(bool busy READ busy NOTIFY changed)
+  Q_PROPERTY(QVariantMap pending READ pending NOTIFY changed)
+  // the last action that failed: {action, id, message} (a saved network whose password no longer
+  // works offers to enter it); {} after a success on that target
+  Q_PROPERTY(QVariantMap failure READ failure NOTIFY changed)
   Q_PROPERTY(QString message READ message NOTIFY changed)
   Q_PROPERTY(QVariantMap pairing READ pairing NOTIFY changed)
 public:
@@ -54,9 +36,15 @@ public:
   QVariantMap displayTrial() const { return m_displayTrial; }
   Q_INVOKABLE void confirmDisplay(bool keep);
   QVariantMap data() const { return m_data; }
-  bool busy() const { return m_busy; }
+  bool busy() const { return !m_pending.isEmpty(); }
+  QVariantMap pending() const { return m_pending; }
+  QVariantMap failure() const { return m_failure; }
+  // the target an action runs on (QML asks the same way: id, else device, else the action)
+  static QString actionKey(const QString &action, const QVariantMap &args);
+  // what a failure means, for the person: a known reason of NetworkManager, BlueZ, polkit …
+  static QString errorKey(const QString &error);
   QString message() const { return m_message; }
-  QVariantMap pairing() const { return m_agent.prompt; }
+  QVariantMap pairing() const { return m_bluetooth ? m_bluetooth->prompt() : QVariantMap(); }
   void setCompositor(const QString &socket) { m_compositor = socket; }
   // the ICCID of SIM 1: mobile data is its NetworkManager profile (gsm.sim-id), SIM 1 only
   void setDataSim(const QString &iccid);
@@ -65,11 +53,26 @@ public:
   static QVariantMap dataProfile(const QVariantList &profiles, const QMap<QString, QString> &simIds,
                                  const QString &dataSim);
   Q_INVOKABLE void refresh(const QString &section);
+  // then performed(key, result): "started", "invalid", "busy" (that target at work) or "done"
+  // (finished at once) — a form closes on it, also in the settings program, where the call
+  // arrives later than the press
   Q_INVOKABLE void perform(const QString &action, const QVariantMap &args = {});
   // the volume keys: the default output by ±delta %, at most 100 %; volumeShown follows
   Q_INVOKABLE void stepVolume(int delta);
   Q_INVOKABLE void clearMessage();
   Q_INVOKABLE void answerPairing(bool accept, const QString &value = {});
+  // the phone's own session: the shell is BlueZ's default agent (no other pairing tray needed),
+  // and a Bluetooth output that appears becomes the default; never on a desktop, whose own stay
+  void becomeDefaultAgent();
+  // a paired device asking to connect (see Bluetooth::service): allow once, or always (Trusted)
+  Q_INVOKABLE void answerService(bool allow, bool always = false);
+  QVariantMap serviceRequest() const;   // {device, name, uuid, kind}; {} none
+  // programs bound to an output (Settings → Sound): their streams stay there whatever the
+  // default output does; "" follows the default again. Rules: application name → sink name.
+  Q_INVOKABLE void setAudioRoute(const QString &app, const QString &sink);
+  QVariantMap audioRoutes() const { return m_routes; }
+  // the moves that make the streams follow the rules: (stream index, sink name)
+  static QList<QPair<int, QString>> routeMoves(const QVariantList &streams, const QVariantList &sinks, const QVariantMap &routes);
   Q_INVOKABLE void inspectProfile(const QString &uuid);
   static QList<QStringList> parseRows(const QByteArray &text);
   static QVariantList parseAudio(const QByteArray &text, const QString &defaultName);
@@ -83,7 +86,9 @@ private Q_SLOTS:
   void busEvent(const QDBusMessage &message);
 Q_SIGNALS:
   void changed();
+  void serviceRequested();
   void actionFinished(bool success);
+  void performed(const QString &key, const QString &result);
   void profileLoaded(const QVariantMap &profile);
   void volumeShown(int percent, bool muted);
   void brightnessChosen(int percent);   // a person's choice through the "brightness" action
@@ -97,10 +102,11 @@ private:
   void batch(const QString &section, const QString &program, const QList<QStringList> &commands,
              std::function<QVariantMap(const QList<Result> &)> parse);
   void publish(const QString &, QVariantMap);
-  void finish(bool ok, const QString &section, const QString &message = {});
-  void execute(const QString &section, const QString &program, const QStringList &args, QByteArray input = {});
+  void finish(bool ok, const QString &section, const QString &message, const QString &key);
+  void execute(const QString &section, const QString &program, const QStringList &args, QByteArray input, const QString &key);
   void executeBus(const QString &section, const QString &service, const QString &path,
-                  const QString &interface, const QString &method, const QVariantList &args);
+                  const QString &interface, const QString &method, const QVariantList &args, const QString &key);
+  void performNow(const QString &action, const QVariantMap &args);
   void refreshNetwork();
   void refreshMobile();
   void refreshBluetooth();
@@ -111,7 +117,8 @@ private:
   void refreshStorage();
   void refreshSession();
   void refreshDefaults();
-  void upConnection(const QString &uuid, const QString &secret, const QString &secretKey = {});
+  // fresh: a profile made just now for this connection — not kept when it fails (a wrong password)
+  void upConnection(const QString &uuid, const QString &secret, const QString &secretKey, const QString &key, bool fresh = false);
   bool known(const QString &section, const QString &list, const QString &key, const QString &value) const;
   QString tool(const QString &name) const;
   // a monitor process: its output refreshes the section (debounced); lines matching ignore do not
@@ -120,15 +127,21 @@ private:
   QVariantMap m_data, m_displayTrial;
   QTimer m_displayTimer;
   QString m_toolDirectory, m_compositor, m_message;
-  bool m_busy = false;
+  QVariantMap m_pending, m_failure;
   QSet<QString> m_loading, m_pendingRefresh;
   QSet<QProcess *> m_jobs;
   QMap<QString, QProcess *> m_monitors;
   QMap<QString, QString> m_simIds;
-  QMap<QString, QString> m_gsmSims;   // GSM profile uuid → its gsm.sim-id ("" none)
+  QMap<QString, QString> m_gsmSims;
+  QMap<QString, QString> m_wifiSsids;   // Wi-Fi profile uuid → its SSID
+  QStringList m_wifiOrder;              // the found networks' order on screen (stableOrder)
+  QVariantList savedNetworks(const QVariantList &networks, const QVariantList &profiles) const;   // GSM profile uuid → its gsm.sim-id ("" none)
   QString m_dataSim;
-  PairingAgent m_agent;
-  bool m_agentRegistered = false;
-  QTimer m_discoveryTimer;
-  QString m_discoveryAdapter;
+  // BluezQt's adapters, devices and the pairing agent; none in tests with a tool directory
+  std::unique_ptr<Bluetooth> m_bluetooth;
+  bool m_defaultAgent = false;
+  QStringList m_sinkNames;             // the outputs last seen: a new Bluetooth one becomes the default
+  bool m_sinksSeen = false;
+  QVariantMap m_routes;
+  QSet<QString> m_routeTried;          // "index>sink" moves already asked for (a stream that may not move)
 };

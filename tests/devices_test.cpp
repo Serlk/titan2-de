@@ -1,5 +1,6 @@
 #include "devices.h"
 #include "notifications.h"
+#include "stableorder.h"
 #include <QCoreApplication>
 #include <QFile>
 #include <QJsonArray>
@@ -19,6 +20,33 @@ class DevicesTest : public QObject {
     return result;
   }
 private Q_SLOTS:
+  // found networks and devices stay where they are on screen: new ones below, gone ones leave,
+  // the group (connected / paired) first; a fresh order only when asked (an empty order)
+  void stableOrder() {
+    QStringList order;
+    auto row = [](const QString &k, int signal, bool top = false) { return QVariant(QVariantMap{{"k", k}, {"signal", signal}, {"top", top}}); };
+    auto keys = [](const QVariantList &rows) { QStringList out; for (const auto &r : rows) out << r.toMap()["k"].toString(); return out; };
+    const auto key = [](const QVariantMap &m) { return m["k"].toString(); };
+    const auto group = [](const QVariantMap &m) { return m["top"].toBool() ? 0 : 1; };
+    QCOMPARE(keys(::stableOrder(order, {row("a", 90), row("b", 60), row("c", 30)}, key, group)), (QStringList{"a", "b", "c"}));
+    // c got stronger, d appeared at the top of the ranking: a and b do not move, d goes below
+    QCOMPARE(keys(::stableOrder(order, {row("c", 95), row("d", 92), row("a", 50), row("b", 40)}, key, group)), (QStringList{"a", "b", "c", "d"}));
+    // b gone; c connected (the person's own action): first
+    QCOMPARE(keys(::stableOrder(order, {row("c", 95, true), row("d", 92), row("a", 50)}, key, group)), (QStringList{"c", "a", "d"}));
+    order.clear();                   // "Search": by the ranking again
+    QCOMPARE(keys(::stableOrder(order, {row("d", 92), row("a", 50), row("c", 95, true)}, key, group)), (QStringList{"c", "d", "a"}));
+  }
+  // programs bound to an output: moved there when it is present and they are elsewhere
+  void audioRoutes() {
+    const QVariantList sinks{QVariantMap{{"name", "speaker"}}, QVariantMap{{"name", "bluez_output.AA"}}};
+    const QVariantList streams{QVariantMap{{"index", 7}, {"name", "mpv"}, {"sink", "bluez_output.AA"}},
+                               QVariantMap{{"index", 8}, {"name", "Firefox"}, {"sink", "bluez_output.AA"}},
+                               QVariantMap{{"index", 9}, {"name", "Telegram"}, {"sink", "speaker"}}};
+    const QVariantMap routes{{"Firefox", "speaker"}, {"Telegram", "usb_dac"}, {"mpv", "bluez_output.AA"}};
+    // Firefox goes to the speaker; mpv is where it belongs; Telegram's DAC is not connected now
+    QCOMPARE(Devices::routeMoves(streams, sinks, routes), (QList<QPair<int, QString>>{{8, "speaker"}}));
+    QVERIFY(Devices::routeMoves(streams, sinks, {}).isEmpty());
+  }
   void initTestCase() {
     QVERIFY(fixture.isValid());
     const QString source = QStringLiteral(SETTINGS_FIXTURE);
@@ -32,6 +60,65 @@ private Q_SLOTS:
     QFile::remove(fixture.filePath("requests.jsonl"));
     QFile::remove(fixture.filePath("fail-up"));
     QFile::remove(fixture.filePath("fail-output"));
+    QFile::remove(fixture.filePath("slow-up"));
+    QFile::remove(fixture.filePath("fail-secrets"));
+  }
+  // An action holds its own target only: a slow connection leaves the other buttons working; a
+  // second press on it is answered (performed "busy" + a message), never dropped in silence
+  void actionsPerTarget() {
+    Devices devices(nullptr, fixture.path()); devices.refresh("network");
+    QTRY_VERIFY(!devices.data()["network"].toMap()["loading"].toBool());
+    QFile slow(fixture.filePath("slow-up")); QVERIFY(slow.open(QIODevice::WriteOnly)); slow.close();
+    QSignalSpy performed(&devices, &Devices::performed);
+    const QString wifi = "33333333-3333-4333-8333-333333333333";
+    devices.perform("connectionUp", {{"id", wifi}});
+    QCOMPARE(performed.last()[0].toString(), wifi);
+    QCOMPARE(performed.last()[1].toString(), QString("started"));
+    QVERIFY(devices.busy());
+    QCOMPARE(devices.pending().value(wifi).toString(), QString("connectionUp"));
+    devices.perform("connectionUp", {{"id", wifi}});
+    QCOMPARE(performed.last()[1].toString(), QString("busy"));
+    QCOMPARE(devices.message(), QString("settingsBusyItem"));
+    devices.perform("wifiPower", {{"enabled", true}});          // another target: at once
+    QCOMPARE(performed.last()[1].toString(), QString("started"));
+    QVERIFY(devices.pending().contains("wifiPower"));
+    devices.perform("connectionUp", {{"id", "not-a-uuid"}});
+    QCOMPARE(performed.last()[1].toString(), QString("invalid"));
+    QTRY_VERIFY_WITH_TIMEOUT(!devices.busy(), 8000);
+    QVERIFY(devices.pending().isEmpty());
+  }
+  // a saved network whose password no longer works: said so, and the page can ask for it again
+  void wrongSavedPassword() {
+    Devices devices(nullptr, fixture.path()); devices.refresh("network");
+    QTRY_VERIFY(!devices.data()["network"].toMap()["loading"].toBool());
+    QFile fail(fixture.filePath("fail-secrets")); QVERIFY(fail.open(QIODevice::WriteOnly)); fail.close();
+    const QString wifi = "33333333-3333-4333-8333-333333333333";
+    devices.perform("connectionUp", {{"id", wifi}});
+    QTRY_VERIFY(!devices.busy());
+    QCOMPARE(devices.message(), QString("networkWrongPassword"));
+    QCOMPARE(devices.failure().value("id").toString(), wifi);
+    QCOMPARE(devices.failure().value("action").toString(), QString("connectionUp"));
+    // entered again (by standard input, never on the command line): a success clears the failure
+    QFile::remove(fixture.filePath("fail-secrets"));
+    devices.perform("connectionUp", {{"id", wifi}, {"password", "new pass 123"}, {"secretKey", "802-11-wireless-security.psk"}});
+    QTRY_VERIFY(!devices.busy());
+    QVERIFY(devices.failure().isEmpty());
+    const auto last = requests().last();
+    QVERIFY(last["args"].toStringList().contains("/dev/stdin"));
+    QVERIFY(!last["args"].toStringList().join(' ').contains("new pass"));
+    QCOMPARE(last["input"].toString(), QString("802-11-wireless-security.psk:new pass 123\n"));
+  }
+  void errorReasons() {
+    QCOMPARE(Devices::errorKey("Error: Connection activation failed: Secrets were required, but not provided."), QString("networkWrongPassword"));
+    QCOMPARE(Devices::errorKey("Error: Connection activation failed: The Wi-Fi network could not be found"), QString("networkNotFound"));
+    QCOMPARE(Devices::errorKey("Error: Timeout expired (50 seconds)"), QString("networkTimeout"));
+    QCOMPARE(Devices::errorKey("Error: Connection activation failed: IP configuration could not be reserved (no available address, timeout, etc.)."), QString("networkNoAddress"));
+    QCOMPARE(Devices::errorKey("Error: Connection activation failed: No suitable device found for this connection"), QString("networkDeviceUnavailable"));
+    QCOMPARE(Devices::errorKey("org.freedesktop.NetworkManager.PermissionDenied Not authorized to control networking."), QString("settingsPermission"));
+    QCOMPARE(Devices::errorKey("something else"), QString("settingsActionFailed"));
+    QCOMPARE(Devices::actionKey("bluetoothConnect", {{"id", "/org/bluez/hci0/dev_X"}}), QString("/org/bluez/hci0/dev_X"));
+    QCOMPARE(Devices::actionKey("deviceConnect", {{"device", "eth0"}}), QString("eth0"));
+    QCOMPARE(Devices::actionKey("wifiPower", {{"enabled", true}}), QString("wifiPower"));
   }
   void escapedFieldsAndAudio() {
     const auto rows = Devices::parseRows("*:Lab\\:deck:AA\\:BB:82:WPA2:wlan0\n:Back\\\\slash:CC:35:WPA3:wlan0\n");

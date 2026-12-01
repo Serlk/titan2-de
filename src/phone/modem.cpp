@@ -367,6 +367,12 @@ bool Line::dial(const QString &number) {
   });
   return true;
 }
+void Line::start(const QString &path) {
+  run(path, iCall, "Start", {}, [this](bool ok, const auto &, const auto &error) {
+    if (!ok && !error.contains("already", Qt::CaseInsensitive)) setError(error);
+    m_owner->notify();
+  });
+}
 void Line::accept(const QString &path) {
   run(path, iCall, "Accept", {}, [this](bool ok, const auto &, const auto &error) {
     if (!ok) setError(error);
@@ -624,7 +630,7 @@ bool Modems::dual() const {
 QVariantList Modems::lineObjects() const {
   QVariantList out;
   for (auto *l : m_lines)
-    out << QVariant::fromValue(static_cast<QObject *>(l));
+    out << QVariant::fromValue(l);
   return out;
 }
 QObject *Modems::line(int slot) const { return lineFor(slot); }
@@ -1113,3 +1119,11 @@ void Modems::notify() {
   Q_EMIT changed();
 }
 } // namespace phone
+
+QDataStream &operator<<(QDataStream &stream, phone::Line *const &line) { return stream << qint32(line ? line->slot() : -1); }
+QDataStream &operator>>(QDataStream &stream, phone::Line *&line) {
+  qint32 slot = -1;
+  stream >> slot;
+  line = nullptr;
+  return stream;
+}

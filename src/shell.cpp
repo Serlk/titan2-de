@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include "shell.h"
+#include "pwmonitor.h"
 #include "tomlfile.h"
 #include "apptheme.h"
 #include "sun.h"
@@ -37,7 +38,7 @@ static QVariantMap readJson(const QString &path) {
 }
 
 Shell::Shell(QObject *parent, const QString &deviceToolDirectory)
-    : QObject(parent), m_devices(nullptr, deviceToolDirectory) {
+    : QObject(parent), m_devices(nullptr, deviceToolDirectory), m_network(nullptr, deviceToolDirectory) {
   connect(&m_notifications, &Notifications::changed, this, &Shell::statusChanged);
   // the history outlives a restart of the shell, in its own session (never a test or a preview)
   if (ownSession())
@@ -81,10 +82,21 @@ Shell::Shell(QObject *parent, const QString &deviceToolDirectory)
   QTimer::singleShot(0, this, [this] { m_devices.refresh("network"); });
   connect(&m_devices, &Devices::changed, this, [this] {
     const auto wifi = wifiStatus();
-    if (wifi == m_wifi) return;
+    const auto bluetooth = bluetoothStatus();
+    if (wifi == m_wifi && bluetooth == m_bluetooth) return;
     m_wifi = wifi;
+    m_bluetooth = bluetooth;
     Q_EMIT statusChanged();
   });
+  // and Bluetooth's connected devices (BlueZ signals keep it current)
+  QTimer::singleShot(0, this, [this] { m_devices.refresh("bluetooth"); });
+  connect(&m_privacy, &Privacy::changed, this, &Shell::statusChanged);
+  connect(&m_gnss, &Gnss::changed, this, [this] {
+    m_privacy.setGnssService(m_gnss.available());
+    m_privacy.setReceiver(m_gnss.receiverOn(), m_gnss.listeners());
+  });
+  connect(&m_powerManager, &Power::screenChanged, this, [this] { m_privacy.setActive(m_powerManager.screenOn()); });
+  connect(&m_location, &Location::changed, this, [this] { m_privacy.setOwnLocation(m_location.enabled()); });
   m_history = std::make_unique<phone::History>();
   m_contacts = std::make_unique<phone::Contacts>();
   m_telephony = std::make_unique<phone::Telephony>(m_modem.get(), m_history.get(), m_contacts.get(), &m_notifications,
@@ -93,6 +105,32 @@ Shell::Shell(QObject *parent, const QString &deviceToolDirectory)
   connect(m_telephony.get(), &phone::Telephony::openThread, this, [this](const QString &number) {
     m_history->openThread(number);
     openTask("messages");
+  });
+  // music around a call (BT-CALLS-for-DE.md §9): paused before the voice may move; after the
+  // last call, it plays again only once its output is back (a headset in A2DP again, up to 5 s)
+  connect(m_telephony.get(), &phone::Telephony::callAudioBegan, this, [this] {
+    m_callPaused = m_media.pausePlaying();
+    m_callPausedSink.clear();
+    if (!m_callPaused.isEmpty())
+      PwMonitor::dump(this, [this](const QByteArray &dump) { m_callPausedSink = phone::CallAudio::defaultSink(dump); });
+  });
+  connect(m_telephony.get(), &phone::Telephony::callAudioEnded, this, [this] {
+    if (m_callPaused.isEmpty()) return;
+    auto attempt = std::make_shared<std::function<void(int)>>();
+    *attempt = [this, attempt](int tries) {
+      PwMonitor::dump(this, [this, attempt, tries](const QByteArray &dump) {
+        if (m_telephony->inCall()) return;                       // another call began: it keeps them paused
+        const bool back = m_callPausedSink.isEmpty() || phone::CallAudio::sinkPresent(dump, m_callPausedSink);
+        const bool idle = !m_telephony->audioService() || m_telephony->routeState() == "idle";
+        if (back && idle) {
+          m_media.play(std::exchange(m_callPaused, {}));
+          return;
+        }
+        if (tries >= 5) { m_callPaused.clear(); return; }        // not back: no music from the speaker
+        QTimer::singleShot(1000, this, [attempt, tries] { (*attempt)(tries + 1); });
+      });
+    };
+    QTimer::singleShot(500, this, [attempt] { (*attempt)(0); });
   });
   connect(m_modem.get(), &phone::Modems::changed, this, &Shell::updateProximity);
   connect(m_telephony.get(), &phone::Telephony::changed, this, &Shell::updateProximity);
@@ -167,6 +205,10 @@ Shell::Shell(QObject *parent, const QString &deviceToolDirectory)
     }
   }
   m_device = deviceprofile::detect();
+  m_privacy.setOwnLocation(m_location.enabled());
+  m_privacy.setGnssSocket(m_device.value("location").toMap().value("gnssSocket").toString());
+  if (const auto sensors = m_device.value("camera").toMap().value("sensors").toStringList(); !sensors.isEmpty())
+    m_privacy.setCameraSensors(sensors);
   // a phone that is not square starts with the automatic grid (the output's own width)
   if (!m_settings.contains("logicalSize") && ownSession() && !m_device.value("display").toMap().value("square").toBool())
     m_logicalSize = 0;
@@ -238,7 +280,11 @@ Shell::Shell(QObject *parent, const QString &deviceToolDirectory)
     setPlace(latitude, longitude);
     m_weather.refresh();
   });
-  connect(&m_weather, &Weather::changed, this, [this] { checkAdaptive(); });
+  // the place (a city typed, a position found) is what "Auto" shows: told even when the look in
+  // force stays the same
+  connect(&m_weather, &Weather::changed, this, [this] { checkAdaptive(); Q_EMIT adaptiveChanged(); });
+  // a look renamed (the current one's name is shown in Settings and the label editor)
+  connect(&m_looks, &Looks::changed, this, [this] { Q_EMIT appearanceChanged(); });
   const auto data =
       QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
   QDir().mkpath(data);
@@ -258,7 +304,44 @@ Shell::Shell(QObject *parent, const QString &deviceToolDirectory)
   // the hotspot: the panel's mark, and a banner when it stops by itself (its VPN went down)
   connect(&m_hotspot, &Hotspot::changed, this, &Shell::statusChanged);
   connect(&m_hotspot, &Hotspot::notice, this, [this](const QString &key) { notify(trKey(key)); });
+  // Bluetooth: on the phone the shell is the pairing agent (no other tray needed); a paired
+  // device connecting by itself is allowed from a notification, wherever the person is
+  if (deviceSession()) m_devices.becomeDefaultAgent();
+  connect(&m_devices, &Devices::serviceRequested, this, &Shell::showBluetoothService);
+  connect(&m_devices, &Devices::changed, this, [this] {
+    if (m_btServiceNotice && m_devices.serviceRequest().isEmpty()) {   // answered, or bluetoothd gave up
+      m_notifications.dismiss(m_btServiceNotice);
+      m_btServiceNotice = 0;
+    }
+  });
+  connect(&m_notifications, &Notifications::NotificationClosed, this, [this](uint id, uint) {
+    if (id && id == m_btServiceNotice) { m_btServiceNotice = 0; m_devices.answerService(false); }
+    if (id && id == m_portalNotice) m_portalNotice = 0;
+  });
+  // a network asking for a sign-in (a captive portal: a hotel's, a train's, a café's Wi-Fi): a
+  // notification that opens its page, as Android and GNOME do; gone once the phone is online
+  connect(&m_network, &Network::changed, this, [this] {
+    const auto connectivity = m_network.state().value("connectivity").toString();
+    if (connectivity == m_connectivity) return;
+    m_connectivity = connectivity;
+    if (connectivity == "portal")
+      m_portalNotice = m_notifications.Notify(trKey("networkSettings"), m_portalNotice, "network-wireless", trKey("portalTitle"),
+          trKey("portalBody"), {"default", trKey("portalLogin"), "login", trKey("portalLogin")}, {{"urgency", QVariant::fromValue(uchar(1))}}, 0);
+    else if (m_portalNotice) { m_notifications.dismiss(m_portalNotice); m_portalNotice = 0; }
+  });
+  QTimer::singleShot(0, this, [this] { m_network.refresh(); });
   connect(&m_notifications, &Notifications::ActionInvoked, this, [this](uint id, const QString &action) {
+    if (id && id == m_portalNotice) {
+      m_portalNotice = 0;
+      const auto url = m_network.state().value("portalUrl").toString();
+      QDesktopServices::openUrl(QUrl(url.isEmpty() ? QString("http://nmcheck.gnome.org/check_network_status.txt") : url));
+      return;
+    }
+    if (id && id == m_btServiceNotice) {
+      m_btServiceNotice = 0;
+      m_devices.answerService(action == "allow" || action == "always", action == "always");
+      return;
+    }
     if (id != m_batteryNotice || action != "saver") return;
     m_batteryNotice = 0;
     // the power section's data names the profiles it may set: read it first if it is not there
@@ -289,6 +372,7 @@ Shell::Shell(QObject *parent, const QString &deviceToolDirectory)
   refreshSystem();
 }
 Shell::~Shell() {
+  stopRemote();   // first: the sources it serves are this shell's members
   flushNote();
   // members go in reverse order: m_devices outlives the phone layer and may still signal while
   // it stops its jobs — nothing may reach checkData() then
@@ -605,6 +689,18 @@ QVariantMap Shell::signalStatus() const {
           {"bars", bars}, {"slots", slots}, {"data", connected}, {"dataStalled", m_dataStalled},
           {"airplane", m_modem->airplane()}};
 }
+QVariantList Shell::bluetoothStatus() const {
+  QVariantList connected;
+  for (const auto &v : m_devices.data().value("bluetooth").toMap().value("devices").toList()) {
+    const auto d = v.toMap();
+    if (!d.value("connected").toBool()) continue;
+    // the kind from BlueZ's Icon (audio-headphones, audio-headset, input-keyboard, phone …)
+    const auto icon = d.value("icon").toString();
+    connected << QVariantMap{{"name", d.value("name")}, {"battery", d.value("battery", -1).toInt()},
+                             {"kind", icon.startsWith("audio") ? "audio" : icon.startsWith("input") ? "input" : "other"}};
+  }
+  return connected;
+}
 QVariantMap Shell::wifiStatus() const {
   const auto net = m_devices.data().value("network").toMap();
   if (!net.value("wifiEnabled").toBool()) return {};
@@ -846,7 +942,11 @@ void Shell::openTask(const QString &id) {
     }
     return;
   }
-  if (id == "settings" || id == "apps") {
+  if (id == "settings") {
+    openSettings();
+    return;
+  }
+  if (id == "apps") {
     setPage(id);
     if (sessionMode())
       returnToShell();
@@ -1121,8 +1221,7 @@ void Shell::launchResult(int index) {
   if (id.startsWith("settings-search:")) {
     const auto text = id.mid(16);
     setQuery("");
-    presentPage("settings");
-    QTimer::singleShot(0, this, [this, text] { Q_EMIT settingsSearchRequested(text); });
+    openSettings("search:" + text);
     return;
   }
   launchApp(id);
@@ -1183,8 +1282,8 @@ void Shell::runCommand(int index) {
     if (m_phoneEnabled) { m_history->openThread(a["number"].toString()); presentPage("messages"); Q_EMIT messageDraftRequested(a["number"].toString(), a["text"].toString()); }
   } else if (c.action == "settings") {
     setQuery("");
-    presentPage("settings");
-    Q_EMIT settingsSearchRequested(a["search"].toString());
+    const auto text = a["search"].toString();
+    openSettings(text.isEmpty() ? QString() : "search:" + text);
   }
 }
 QString Shell::windowForApp(const QString &desktopEntry, const QString &name) const {
@@ -1251,7 +1350,16 @@ void Shell::updateRingHold() {
 void Shell::updateProximity() {
   const auto state = m_modem->activeCall().value("stateName").toString();
   const bool call = !state.isEmpty() && state != "ringing-in" && state != "waiting" && state != "terminated";
-  m_proximity.setWanted(m_phoneEnabled && call && !m_telephony->speaker());
+  // the sensor at the ear only: not on the speaker, a wired or a Bluetooth headset (§4.4)
+  m_proximity.setWanted(m_phoneEnabled && call && m_telephony->atEar());
+}
+void Shell::showBluetoothService() {
+  const auto request = m_devices.serviceRequest();
+  if (request.isEmpty()) return;
+  const auto name = request.value("name").toString().isEmpty() ? trKey("bluetoothDevice") : request.value("name").toString();
+  m_btServiceNotice = m_notifications.Notify("Bluetooth", m_btServiceNotice, "bluetooth", trKey("bluetoothWantsTitle").arg(name),
+      trKey("bluetoothWantsBody"), {"allow", trKey("bluetoothAllowOnce"), "always", trKey("bluetoothAllowAlways"), "deny", trKey("bluetoothDeny")},
+      {{"urgency", QVariant::fromValue(uchar(1))}}, 0);
 }
 void Shell::checkBatteryWarning() {
   const int level = m_batteryLevel;
@@ -1322,7 +1430,13 @@ void Shell::startApp(const QString &id) {
     return;
   }
   GError *error = nullptr;
-  const bool ok = g_app_info_launch(G_APP_INFO(app), nullptr, nullptr, &error);
+  // the proxy of Settings → Network, for programs that read only the environment
+  auto *context = g_app_launch_context_new();
+  const auto proxy = m_network.proxyEnvironment();
+  for (auto it = proxy.begin(); it != proxy.end(); ++it)
+    g_app_launch_context_setenv(context, it.key().toUtf8().constData(), it.value().toUtf8().constData());
+  const bool ok = g_app_info_launch(G_APP_INFO(app), nullptr, context, &error);
+  g_object_unref(context);
   g_object_unref(app);
   if (error) {
     notify(QString::fromUtf8(error->message));

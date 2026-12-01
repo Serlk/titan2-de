@@ -106,9 +106,14 @@ Window {
     Component {
         id: mediaItem
         Item {
+            id: media
             readonly property var track: bar.s.media || ({})
+            readonly property string line: (track.playing ? "⏸ " : "▶ ") + (track.title || "") + (track.artist ? " — " + track.artist : "")
             visible: !!track.title
-            implicitWidth: visible ? Math.min(mediaText.implicitWidth + 12, bar.width * 0.4) : 0
+            // the title's own width, measured apart from the shown text (that one is elided to
+            // this item's width: measuring it would loop)
+            implicitWidth: track.title ? Math.min(mediaMetrics.advanceWidth + 12, bar.width * 0.4) : 0
+            TextMetrics { id: mediaMetrics; font.family: Theme.mono; font.pixelSize: Theme.small; text: media.line }
             Rectangle { anchors.fill: parent; anchors.topMargin: 4; anchors.bottomMargin: 4; color: "transparent"; border.color: mediaTap.pressed ? Theme.accent : "transparent" }
             TypeText {
                 id: mediaText
@@ -116,7 +121,7 @@ Window {
                 x: 6
                 width: parent.width - 12
                 elide: Text.ElideRight
-                text: (parent.track.playing ? "⏸ " : "▶ ") + (parent.track.title || "") + (parent.track.artist ? " — " + parent.track.artist : "")
+                text: parent.line
                 font.family: Theme.mono; font.pixelSize: Theme.small
                 color: Theme.ink
             }
@@ -138,7 +143,10 @@ Window {
             readonly property var wifi: bar.s.wifi || ({})
             readonly property var hotspot: bar.s.hotspot || ({})
             readonly property bool sharing: hotspot.state !== undefined && hotspot.state !== "off" && hotspot.state !== "stopping"
-            visible: sig.slots !== undefined || wifi.connected === true || sharing
+            readonly property var bluetooth: bar.s.bluetooth || []
+            readonly property var privacy: bar.s.privacy || ({})
+            visible: sig.slots !== undefined || wifi.connected === true || sharing || bluetooth.length > 0
+                     || privacy.camera === true || privacy.gnss === true
             implicitWidth: visible ? row.implicitWidth + 4 : 0
             function mark(x) {
                 switch (x.indicator) {
@@ -160,6 +168,70 @@ Window {
                     anchors.verticalCenter: parent.verticalCenter
                     text: "✈"
                     font.pixelSize: Theme.small; color: Theme.ink
+                }
+                // privacy, as on Android: a camera in use, the satellite receiver on — in the accent,
+                // first in the row (they must not hide behind the rest)
+                Row {
+                    objectName: "panelPrivacy"
+                    visible: signalBox.privacy.camera === true || signalBox.privacy.gnss === true
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 3
+                    height: 13
+                    Item {
+                        objectName: "panelCamera"
+                        visible: signalBox.privacy.camera === true
+                        width: 15; height: 15
+                        anchors.bottom: parent.bottom
+                        Glyph { anchors.centerIn: parent; name: "camera"; color: Theme.accent; scale: 15 / 22 }
+                    }
+                    Item {
+                        objectName: "panelGnss"
+                        visible: signalBox.privacy.gnss === true
+                        width: 13; height: 15
+                        anchors.bottom: parent.bottom
+                        Glyph { anchors.centerIn: parent; name: "location"; color: Theme.accent; scale: 14 / 22 }
+                    }
+                }
+                // Bluetooth: its mark while a device is connected; a battery for each that reports one
+                // (headphones, a watch), low ones in danger
+                Row {
+                    objectName: "panelBluetooth"
+                    visible: signalBox.bluetooth.length > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 3
+                    height: 13
+                    Item {
+                        width: 11; height: 15
+                        anchors.bottom: parent.bottom
+                        Glyph { anchors.centerIn: parent; name: "bluetooth"; color: Theme.ink; scale: 14 / 22 }
+                    }
+                    Repeater {
+                        model: signalBox.bluetooth.filter(d => d.battery >= 0).slice(0, 2)
+                        delegate: Row {
+                            required property var modelData
+                            spacing: 1
+                            height: 13
+                            anchors.bottom: parent.bottom
+                            Item {
+                                visible: modelData.kind === "audio"
+                                width: 11; height: 13
+                                Glyph { anchors.centerIn: parent; name: "headphones"; color: Theme.ink; scale: 11 / 22 }
+                            }
+                            // a small battery: its level filled in
+                            Item {
+                                width: 14; height: 8
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 2
+                                Rectangle { x: 0; width: 12; height: 8; color: "transparent"; border.width: 1; border.color: Theme.ink }
+                                Rectangle { x: 12; y: 2.5; width: 2; height: 3; color: Theme.ink }
+                                Rectangle {
+                                    x: 2; y: 2; height: 4
+                                    width: Math.max(1, 8 * Math.min(100, modelData.battery) / 100)
+                                    color: modelData.battery <= 15 ? Theme.danger : Theme.ink
+                                }
+                            }
+                        }
+                    }
                 }
                 // the hotspot: its mark (blinking while it starts), VPN beside it in the VPN mode, the devices
                 Row {

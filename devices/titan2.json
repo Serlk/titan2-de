@@ -6,5 +6,7 @@
   "display": {"square": true, "scale": 2},
   "keyboard": {"physical": true, "engine": "titan-keyboard", "pinLetters": true, "touchSurface": true},
   "keys": {"back": "◁", "home": "□", "power": true, "volume": true, "deck": true},
-  "gestures": {"edges": true, "keyboardSurface": true}
+  "gestures": {"edges": true, "keyboardSurface": true},
+  "location": {"gnssSocket": "/run/t2-gnss/nmea.sock"},
+  "camera": {"sensors": ["imx766", "s5kgd1sp", "hi847"]}
 }

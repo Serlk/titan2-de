@@ -7,7 +7,8 @@ import QtQuick.Layouts
 FocusScope {
     id: root
     signal chosen()
-    readonly property var pictures: Shell.wallpaperCandidates()
+    property var pictures: []
+    Component.onCompleted: Theme.call("", "wallpaperCandidates", [], v => root.pictures = v || [])
     ColumnLayout {
         anchors.fill: parent
         spacing: 8

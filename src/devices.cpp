@@ -1,4 +1,5 @@
 #include "devices.h"
+#include "stableorder.h"
 #include "tomlfile.h"
 #include <csignal>
 #include <sys/prctl.h>
@@ -9,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QUuid>
@@ -21,9 +23,7 @@
 namespace {
 const QString nm = "org.freedesktop.NetworkManager";
 const QString mm = "org.freedesktop.ModemManager1";
-const QString bluez = "org.bluez";
 const QString props = "org.freedesktop.DBus.Properties";
-const QString agentPath = "/org/fieldsignal/PairingAgent";
 QVariantMap object(const QDBusMessage &reply) {
   if (reply.type() == QDBusMessage::ErrorMessage || reply.arguments().isEmpty()) return {};
   return qdbus_cast<QVariantMap>(reply.arguments().first());
@@ -46,89 +46,48 @@ QString read(const QString &path) {
   QFile f(path);
   return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).trimmed() : QString();
 }
-QString errorKey(const QString &error) {
-  if (error.contains("NotAuthorized", Qt::CaseInsensitive) || error.contains("AccessDenied", Qt::CaseInsensitive)
-      || error.contains("Permission", Qt::CaseInsensitive) || error.contains("polkit", Qt::CaseInsensitive)) return "settingsPermission";
+}
+
+QString Devices::errorKey(const QString &error) {
+  auto has = [&error](const char *text) { return error.contains(QLatin1String(text), Qt::CaseInsensitive); };
+  if (has("NotAuthorized") || has("Not authorized") || has("AccessDenied") || has("Permission") || has("polkit") || has("insufficient privileges"))
+    return "settingsPermission";
+  // NetworkManager (nmcli, LC_ALL=C)
+  if (has("Secrets were required") || has("no secrets") || has("psk: property is invalid")) return "networkWrongPassword";
+  if (has("could not be found") || has("No network with SSID")) return "networkNotFound";
+  if (has("IP configuration could not be reserved") || has("no available address")) return "networkNoAddress";
+  if (has("No suitable device") || has("device not available") || has("is strictly unmanaged")) return "networkDeviceUnavailable";
+  if (has("Timeout expired") || has("timed out") || has("Timeout was reached")) return "networkTimeout";
   return "settingsActionFailed";
 }
+
+QString Devices::actionKey(const QString &action, const QVariantMap &args) {
+  const auto id = args.value("id").toString(), device = args.value("device").toString();
+  return !id.isEmpty() ? id : !device.isEmpty() ? device : action;
 }
 
-PairingAgent::PairingAgent(QObject *parent) : QObject(parent) {
-  m_timeout.setSingleShot(true);
-  m_timeout.setInterval(90000);
-  connect(&m_timeout, &QTimer::timeout, this, [this] { answer(false); });
-}
-void PairingAgent::request(const QDBusObjectPath &device, const QString &kind, const QString &value, bool reply) {
-  if (calledFromDBus() && message().service() != connection().interface()->serviceOwner("org.bluez").value()) {
-    sendErrorReply("org.bluez.Error.Rejected");
-    return;
-  }
-  // Only a pairing explicitly initiated by this shell may request user input.
-  if (device.path() != expectedDevice || expectedDevice.isEmpty()) {
-    if (calledFromDBus()) sendErrorReply("org.bluez.Error.Rejected");
-    return;
-  }
-  if (m_waiting) answer(false);
-  if (reply && calledFromDBus()) {
-    setDelayedReply(true);
-    m_pending = message();
-    m_waiting = true;
-    m_timeout.start();
-  }
-  prompt = {{"kind", kind}, {"device", device.path()}, {"value", value}};
-  Q_EMIT changed();
-}
-void PairingAgent::answer(bool accept, const QString &value) {
-  const auto kind = prompt.value("kind").toString();
-  if (accept && kind == "pin" && (value.isEmpty() || value.size() > 16 || !clean(value))) return;
-  if (accept && kind == "passkey" && !QRegularExpression("^[0-9]{1,6}$").match(value).hasMatch()) return;
-  if (m_waiting) {
-    QVariantList args;
-    if (kind == "pin") args << value;
-    if (kind == "passkey") args << value.toUInt();
-    QDBusConnection::systemBus().send(accept ? m_pending.createReply(args) : m_pending.createErrorReply("org.bluez.Error.Rejected", "User rejected pairing"));
-  }
-  m_waiting = false;
-  m_pending = QDBusMessage();
-  m_timeout.stop();
-  prompt.clear();
-  Q_EMIT changed();
-}
-void PairingAgent::reset() { answer(false); expectedDevice.clear(); }
-void PairingAgent::Release() { reset(); }
-QString PairingAgent::RequestPinCode(const QDBusObjectPath &d) { request(d, "pin"); return {}; }
-uint PairingAgent::RequestPasskey(const QDBusObjectPath &d) { request(d, "passkey"); return 0; }
-void PairingAgent::DisplayPinCode(const QDBusObjectPath &d, const QString &pin) { request(d, "display", pin, false); }
-void PairingAgent::DisplayPasskey(const QDBusObjectPath &d, uint key, ushort entered) {
-  request(d, "display", QString("%1 · %2/6").arg(key, 6, 10, QChar('0')).arg(entered), false);
-}
-void PairingAgent::RequestConfirmation(const QDBusObjectPath &d, uint key) { request(d, "confirm", QString("%1").arg(key, 6, 10, QChar('0'))); }
-void PairingAgent::RequestAuthorization(const QDBusObjectPath &d) { request(d, "authorize"); }
-void PairingAgent::AuthorizeService(const QDBusObjectPath &d, const QString &uuid) { request(d, "authorize", uuid); }
-void PairingAgent::Cancel() { reset(); }
-
-Devices::Devices(QObject *parent, const QString &toolDirectory) : QObject(parent), m_toolDirectory(toolDirectory), m_agent(this) {
+Devices::Devices(QObject *parent, const QString &toolDirectory) : QObject(parent), m_toolDirectory(toolDirectory) {
   qDBusRegisterMetaType<DBusInterfaces>();
   qDBusRegisterMetaType<DBusObjects>();
   for (const auto &section : {"network", "mobile", "bluetooth", "audio", "display", "power", "locale", "storage", "session", "defaults"})
     m_data[section] = QVariantMap{{"available", false}, {"loading", false}, {"status", "settingsNotLoaded"}};
-  connect(&m_agent, &PairingAgent::changed, this, &Devices::changed);
   if (m_toolDirectory.isEmpty()) {
-    for (const auto &service : {bluez, mm}) {
-      auto connection = QDBusConnection::systemBus();
-      auto *watcher = new QDBusServiceWatcher(service, connection, QDBusServiceWatcher::WatchForUnregistration, this);
-      connect(watcher, &QDBusServiceWatcher::serviceUnregistered, this, [this, service] {
-        if (service == bluez) {
-          m_agent.reset(); m_agentRegistered = false;
-          QDBusConnection::systemBus().unregisterObject(agentPath);
-          m_discoveryTimer.stop(); m_discoveryAdapter.clear();
-        }
-        refresh(service == bluez ? "bluetooth" : "mobile");
-      });
-      connection.connect(service, QString(), props, "PropertiesChanged", this, SLOT(busEvent(QDBusMessage)));
-      connection.connect(service, QString(), "org.freedesktop.DBus.ObjectManager", "InterfacesAdded", this, SLOT(busEvent(QDBusMessage)));
-      connection.connect(service, QString(), "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved", this, SLOT(busEvent(QDBusMessage)));
-    }
+    m_bluetooth = std::make_unique<Bluetooth>();
+    // every change of BlueZ's (a device, its battery, the agent's question) is the section at once
+    connect(m_bluetooth.get(), &Bluetooth::changed, this, [this] {
+      if (m_loading.contains("bluetooth")) return;
+      publish("bluetooth", m_bluetooth->data());
+    });
+    connect(m_bluetooth.get(), &Bluetooth::serviceRequested, this, &Devices::serviceRequested);
+  }
+  m_routes = QSettings().value("audio/routes").toMap();
+  if (m_toolDirectory.isEmpty()) {
+    auto connection = QDBusConnection::systemBus();
+    auto *watcher = new QDBusServiceWatcher(mm, connection, QDBusServiceWatcher::WatchForUnregistration, this);
+    connect(watcher, &QDBusServiceWatcher::serviceUnregistered, this, [this] { refresh("mobile"); });
+    connection.connect(mm, QString(), props, "PropertiesChanged", this, SLOT(busEvent(QDBusMessage)));
+    connection.connect(mm, QString(), "org.freedesktop.DBus.ObjectManager", "InterfacesAdded", this, SLOT(busEvent(QDBusMessage)));
+    connection.connect(mm, QString(), "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved", this, SLOT(busEvent(QDBusMessage)));
   }
   m_displayTimer.setInterval(1000);
   connect(&m_displayTimer, &QTimer::timeout, this, [this] {
@@ -136,20 +95,17 @@ Devices::Devices(QObject *parent, const QString &toolDirectory) : QObject(parent
     Q_EMIT changed();
     if (m_displayTrial.value("seconds").toInt() <= 0) confirmDisplay(false);
   });
-  m_discoveryTimer.setSingleShot(true);
-  connect(&m_discoveryTimer, &QTimer::timeout, this, [this] {
-    if (m_discoveryAdapter.isEmpty()) return;
-    bus(bluez, m_discoveryAdapter, "org.bluez.Adapter1", "StopDiscovery", {}, [this](const QDBusMessage &) { refresh("bluetooth"); });
-    m_discoveryAdapter.clear();
-  });
+}
+void Devices::becomeDefaultAgent() {
+  m_defaultAgent = true;
+  if (m_bluetooth) m_bluetooth->becomeDefaultAgent();
+}
+QVariantMap Devices::serviceRequest() const { return m_bluetooth ? m_bluetooth->service() : QVariantMap(); }
+void Devices::answerService(bool allow, bool always) {
+  if (m_bluetooth) m_bluetooth->answerService(allow, always);
 }
 Devices::~Devices() {
-  m_agent.reset();
-  if (m_agentRegistered) QDBusConnection::systemBus().unregisterObject(agentPath);
-  if (!m_discoveryAdapter.isEmpty()) {
-    auto request = QDBusMessage::createMethodCall(bluez, m_discoveryAdapter, "org.bluez.Adapter1", "StopDiscovery");
-    QDBusConnection::systemBus().asyncCall(request);
-  }
+  m_bluetooth.reset();       // first: its last signals still reach a whole Devices
   for (auto *process : std::as_const(m_jobs)) {
     disconnect(process, nullptr, this, nullptr);
     process->kill();
@@ -264,9 +220,11 @@ void Devices::refresh(const QString &section) {
   else if (section == "defaults") refreshDefaults();
   else refreshSession();
 }
-void Devices::finish(bool ok, const QString &section, const QString &message) {
-  m_busy = false;
+void Devices::finish(bool ok, const QString &section, const QString &message, const QString &key) {
+  const auto action = m_pending.take(key).toString();
   m_message = message.isEmpty() ? (ok ? "settingsApplied" : "settingsActionFailed") : message;
+  if (!ok) m_failure = {{"action", action}, {"id", key}, {"message", m_message}};
+  else if (m_failure.value("id") == key) m_failure.clear();
   Q_EMIT changed();
   Q_EMIT actionFinished(ok);
   // A read started before a mutation may still be pending. Wait until it settles.
@@ -277,14 +235,14 @@ void Devices::finish(bool ok, const QString &section, const QString &message) {
   });
   retry->start(100);
 }
-void Devices::execute(const QString &section, const QString &program, const QStringList &args, QByteArray input) {
-  run(program, args, [this, section](Result r) { finish(r.ok, section, r.ok ? QString() : errorKey(r.error)); }, std::move(input), 65000);
+void Devices::execute(const QString &section, const QString &program, const QStringList &args, QByteArray input, const QString &key) {
+  run(program, args, [this, section, key](Result r) { finish(r.ok, section, r.ok ? QString() : errorKey(r.error), key); }, std::move(input), 65000);
 }
 void Devices::executeBus(const QString &section, const QString &service, const QString &path,
-                         const QString &interface, const QString &method, const QVariantList &args) {
-  bus(service, path, interface, method, args, [this, section](const QDBusMessage &reply) {
+                         const QString &interface, const QString &method, const QVariantList &args, const QString &key) {
+  bus(service, path, interface, method, args, [this, section, key](const QDBusMessage &reply) {
     const bool ok = reply.type() != QDBusMessage::ErrorMessage;
-    finish(ok, section, ok ? QString() : errorKey(reply.errorName()));
+    finish(ok, section, ok ? QString() : errorKey(reply.errorName() + " " + reply.errorMessage()), key);
   }, 60000);
 }
 QList<QStringList> Devices::parseRows(const QByteArray &text) {
@@ -335,7 +293,7 @@ void Devices::refreshNetwork() {
   batch("network", "nmcli", {
     prefix + QStringList{"STATE,CONNECTIVITY,WIFI-HW,WIFI,WWAN-HW,WWAN", "general", "status"},
     prefix + QStringList{"DEVICE,TYPE,STATE,CONNECTION", "device", "status"},
-    prefix + QStringList{"IN-USE,SSID,BSSID,SIGNAL,SECURITY,DEVICE", "device", "wifi", "list", "--rescan", "no"},
+    prefix + QStringList{"IN-USE,SSID,BSSID,SIGNAL,SECURITY,DEVICE,FREQ,CHAN,RATE", "device", "wifi", "list", "--rescan", "no"},
     prefix + QStringList{"NAME,UUID,TYPE,DEVICE,AUTOCONNECT", "connection", "show"}
   }, [this](const QList<Result> &r) {
     if (!r[0].ok) return QVariantMap{{"available", false}, {"status", r[0].error == "settingsToolMissing" ? "settingsToolMissing" : "settingsUnavailable"}, {"service", "NetworkManager / nmcli"}};
@@ -351,18 +309,41 @@ void Devices::refreshNetwork() {
     for (const auto &v : parseRows(r[1].output)) if (v.size() == 4)
       devices << QVariantMap{{"id", v[0]}, {"type", v[1]}, {"state", v[2]}, {"connection", v[3]}};
     // Keep BSSID and interface as identity: identical SSIDs may have different security.
-    for (const auto &v : parseRows(r[2].output)) if (v.size() == 6 && !v[1].isEmpty())
+    for (const auto &v : parseRows(r[2].output)) if (v.size() == 9 && !v[1].isEmpty()) {
+      const int mhz = v[6].split(' ').value(0).toInt();
       networks << QVariantMap{{"active", v[0] == "*"}, {"ssid", v[1]}, {"bssid", v[2]},
-                            {"signal", v[3].toInt()}, {"security", v[4]}, {"device", v[5]}};
+                            {"signal", v[3].toInt()}, {"security", v[4] == "--" ? QString() : v[4]}, {"device", v[5]},
+                            {"frequency", mhz}, {"band", mhz >= 5925 ? "6" : mhz >= 4900 ? "5" : mhz > 0 ? "2.4" : ""},
+                            {"channel", v[7].toInt()}, {"rate", v[8]}};
+    }
     std::stable_sort(networks.begin(), networks.end(), [](const QVariant &a, const QVariant &b) {
-      const auto x = a.toMap(), y = b.toMap();
-      if (x["active"].toBool() != y["active"].toBool()) return x["active"].toBool();
-      return x["signal"].toInt() > y["signal"].toInt();
+      return a.toMap()["signal"].toInt() > b.toMap()["signal"].toInt();
     });
+    // by signal once; then the rows stay where they are while the signal wavers (a tap must
+    // land on the network it was aimed at); the connected one first. Afresh on "Search".
+    networks = stableOrder(m_wifiOrder, networks,
+                           [](const QVariantMap &n) { return n["device"].toString() + '/' + n["bssid"].toString(); },
+                           [](const QVariantMap &n) { return n["active"].toBool() ? 0 : 1; });
     for (const auto &v : parseRows(r[3].output)) if (v.size() == 5)
       profiles << QVariantMap{{"name", v[0]}, {"uuid", v[1]}, {"type", v[2]}, {"device", v[3]},
                              {"active", !v[3].isEmpty() && v[3] != "--"}, {"autoconnect", v[4] == "yes"}};
-    result["devices"] = devices; result["networks"] = networks; result["profiles"] = profiles;
+    result["devices"] = devices; result["networks"] = savedNetworks(networks, profiles); result["profiles"] = profiles;
+    // which Wi-Fi profile is which network: the SSID of each, read once per profile (a tap on a
+    // saved network connects it, no password asked again)
+    for (const auto &v : profiles) {
+      const auto p = v.toMap();
+      const auto uuid = p["uuid"].toString();
+      if (p["type"] != "802-11-wireless" || m_wifiSsids.contains(uuid)) continue;
+      m_wifiSsids[uuid] = QString();
+      // unescaped: an SSID with ":" or "\\" in it must match the network's own name
+      run("nmcli", {"--terse", "--escape", "no", "--get-values", "802-11-wireless.ssid", "connection", "show", "uuid", uuid}, [this, uuid](Result r) {
+        m_wifiSsids[uuid] = r.ok ? QString::fromUtf8(r.output).trimmed() : QString();
+        auto network = m_data.value("network").toMap();
+        network["networks"] = savedNetworks(network.value("networks").toList(), network.value("profiles").toList());
+        m_data["network"] = network;
+        Q_EMIT changed();
+      });
+    }
     // which GSM profile is "mobile data": the sim-id of each, read once per profile
     QStringList unknown;
     for (const auto &v : profiles) {
@@ -469,27 +450,54 @@ QVariantMap Devices::decodeMobile(const DBusObjects &tree) {
 }
 
 void Devices::refreshBluetooth() {
-  bus(bluez, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", {}, [this](const QDBusMessage &reply) {
-    if (reply.type() == QDBusMessage::ErrorMessage) { publish("bluetooth", {{"available", false}, {"service", "BlueZ"}}); return; }
-    QVariantList adapters, devices;
-    const auto tree = objects(reply);
-    for (auto it = tree.begin(); it != tree.end(); ++it) {
-      if (it.value().contains("org.bluez.Adapter1")) {
-        const auto a = it.value().value("org.bluez.Adapter1");
-        adapters << QVariantMap{{"path", it.key().path()}, {"name", a.value("Alias")}, {"powered", a.value("Powered")},
-                                {"discovering", a.value("Discovering")}, {"discoverable", a.value("Discoverable")}};
-      }
-      if (it.value().contains("org.bluez.Device1")) {
-        const auto d = it.value().value("org.bluez.Device1");
-        devices << QVariantMap{{"path", it.key().path()}, {"name", d.value("Alias", d.value("Address"))},
-                               {"address", d.value("Address")}, {"paired", d.value("Paired")}, {"connected", d.value("Connected")},
-                               {"trusted", d.value("Trusted")}, {"adapter", pathOf(d.value("Adapter"))},
-                               {"battery", it.value().value("org.bluez.Battery1").value("Percentage", -1)}};
-      }
-    }
-    publish("bluetooth", {{"available", true}, {"adapters", adapters}, {"devices", devices},
-                          {"status", adapters.isEmpty() ? "settingsNoBluetooth" : "settingsReady"}});
-  });
+  // BluezQt keeps the state; publishing it is all a refresh does
+  publish("bluetooth", m_bluetooth ? m_bluetooth->data() : QVariantMap{{"available", false}, {"service", "BlueZ"}});
+}
+QVariantList Devices::savedNetworks(const QVariantList &networks, const QVariantList &profiles) const {
+  QMap<QString, QString> bySsid;     // SSID → the profile's uuid (the most recently listed wins)
+  for (const auto &v : profiles) {
+    const auto p = v.toMap();
+    const auto ssid = m_wifiSsids.value(p["uuid"].toString());
+    if (p["type"] == "802-11-wireless" && !ssid.isEmpty()) bySsid[ssid] = p["uuid"].toString();
+  }
+  QVariantList out;
+  for (const auto &v : networks) {
+    auto n = v.toMap();
+    n["saved"] = bySsid.value(n["ssid"].toString());
+    out << n;
+  }
+  return out;
+}
+QList<QPair<int, QString>> Devices::routeMoves(const QVariantList &streams, const QVariantList &sinks, const QVariantMap &routes) {
+  QSet<QString> present;
+  for (const auto &v : sinks) present.insert(v.toMap().value("name").toString());
+  QList<QPair<int, QString>> moves;
+  for (const auto &v : streams) {
+    const auto stream = v.toMap();
+    const auto target = routes.value(stream.value("name").toString()).toString();
+    // the bound output is not there now (headphones off): the stream stays where it is, and
+    // goes back when it returns
+    if (target.isEmpty() || !present.contains(target) || stream.value("sink").toString() == target) continue;
+    moves << qMakePair(stream.value("index").toInt(), target);
+  }
+  return moves;
+}
+void Devices::setAudioRoute(const QString &app, const QString &sink) {
+  if (app.isEmpty() || !clean(app) || !clean(sink)) return;
+  if (sink.isEmpty()) m_routes.remove(app);
+  else m_routes[app] = sink;
+  QSettings().setValue("audio/routes", m_routes);
+  m_routeTried.clear();
+  // following the default again: back to the default output now
+  if (sink.isEmpty()) {
+    QString fallback;
+    for (const auto &v : m_data.value("audio").toMap().value("sinks").toList())
+      if (v.toMap().value("default").toBool()) fallback = v.toMap().value("name").toString();
+    for (const auto &v : m_data.value("audio").toMap().value("streams").toList())
+      if (v.toMap().value("name") == app && !fallback.isEmpty() && v.toMap().value("sink") != fallback)
+        run("pactl", {"move-sink-input", QString::number(v.toMap().value("index").toInt()), fallback}, [](Result) {});
+  }
+  refresh("audio");
 }
 QVariantList Devices::parseAudio(const QByteArray &text, const QString &defaultName) {
   QVariantList result;
@@ -520,18 +528,46 @@ void Devices::refreshAudio() {
                            {"get-default-sink"}, {"get-default-source"}, {"--format=json", "list", "sink-inputs"}},
         [this](const QList<Result> &r) {
     if (!r[0].ok) return QVariantMap{{"available", false}, {"service", "PipeWire / PulseAudio / pactl"}};
+    const auto sinks = parseAudio(r[0].output, QString::fromUtf8(r[2].output).trimmed());
+    QMap<int, QString> sinkByIndex;
+    for (const auto &v : sinks) sinkByIndex[v.toMap().value("index").toInt()] = v.toMap().value("name").toString();
     QVariantList streams;
     for (const auto &v : QJsonDocument::fromJson(r[4].output).array()) {
       const auto stream = v.toObject(); auto p = stream.value("properties").toObject();
       streams << QVariantMap{{"index", stream.value("index").toInt()}, {"name", p.value("application.name").toString(stream.value("name").toString())},
-                             {"mute", stream.value("mute").toBool()}};
+                             {"mute", stream.value("mute").toBool()}, {"sink", sinkByIndex.value(stream.value("sink").toInt())},
+                             {"icon", p.value("application.icon_name").toString()}};
     }
+    // a Bluetooth output that appears (headphones switched on or connected) becomes the default
+    // output, as on a phone: WirePlumber keeps the person's last choice, and until headphones
+    // were chosen once the sound stayed on the speaker. Gone again, WirePlumber falls back.
+    QStringList names;
+    for (const auto &v : sinks) names << v.toMap().value("name").toString();
+    if (m_sinksSeen && m_defaultAgent)          // the phone's own session only, never a desktop's
+      for (const auto &name : names)
+        if (name.startsWith("bluez_output.") && !m_sinkNames.contains(name)) {
+          run("pactl", {"set-default-sink", name}, [this](Result) { refresh("audio"); });
+          break;
+        }
+    if (names != m_sinkNames) m_routeTried.clear();   // an output came or went: every bound stream is looked at again
+    m_sinkNames = names;
+    m_sinksSeen = true;
+    // the programs bound to an output go (back) there
+    for (const auto &[index, sink] : routeMoves(streams, sinks, m_routes)) {
+      const auto key = QString("%1>%2").arg(index).arg(sink);
+      if (m_routeTried.contains(key)) continue;      // asked once: a stream that may not move is not chased
+      m_routeTried.insert(key);
+      run("pactl", {"move-sink-input", QString::number(index), sink}, [this](Result) { refresh("audio"); });
+    }
+    QVariantList routes;
+    for (auto it = m_routes.begin(); it != m_routes.end(); ++it) routes << QVariantMap{{"app", it.key()}, {"sink", it.value()}};
     // every pactl (ours included) is a PulseAudio client: its "new"/"remove" on client events
     // would refresh again — a loop of 5 pactl every ~0.6 s keeping PipeWire busy. Only the
     // devices, streams and server matter here.
     listen("audio", "pactl", {"subscribe"}, " on (client|module) ");
-    return QVariantMap{{"available", true}, {"sinks", parseAudio(r[0].output, QString::fromUtf8(r[2].output).trimmed())},
-                       {"sources", parseAudio(r[1].output, QString::fromUtf8(r[3].output).trimmed())}, {"streams", streams}};
+    return QVariantMap{{"available", true}, {"sinks", sinks},
+                       {"sources", parseAudio(r[1].output, QString::fromUtf8(r[3].output).trimmed())}, {"streams", streams},
+                       {"routes", routes}};
   });
 }
 void Devices::refreshPower() {
@@ -644,14 +680,20 @@ void Devices::refreshSession() {
   }
 }
 
-void Devices::upConnection(const QString &uuid, const QString &secret, const QString &secretKey) {
+void Devices::upConnection(const QString &uuid, const QString &secret, const QString &secretKey, const QString &key, bool fresh) {
   QStringList args{"--wait", "50", "connection", "up", "uuid", uuid};
   QByteArray input;
   if (!secret.isEmpty()) {
     args << "passwd-file" << "/dev/stdin";
     input = secretKey.toUtf8() + ':' + secret.toUtf8() + '\n';
   }
-  execute("network", "nmcli", args, input);
+  run("nmcli", args, [this, uuid, key, fresh](Result r) {
+    if (r.ok) { finish(true, "network", {}, key); return; }
+    // a network joined for the first time that did not take it (a wrong password): not kept,
+    // as on Android — the next tap asks again instead of failing with the saved mistake
+    if (fresh) run("nmcli", {"connection", "delete", "uuid", uuid}, [](Result) {});
+    finish(false, "network", errorKey(r.error), key);
+  }, std::move(input), 65000);
 }
 void Devices::inspectProfile(const QString &uuid) {
   if (!uuidValid(uuid) || !known("network", "profiles", "uuid", uuid)) return;
@@ -664,24 +706,37 @@ void Devices::inspectProfile(const QString &uuid) {
   });
 }
 void Devices::answerPairing(bool accept, const QString &value) {
-  if (!accept && !m_agent.expectedDevice.isEmpty()) {
-    bus(bluez, m_agent.expectedDevice, "org.bluez.Device1", "CancelPairing", {}, [](const QDBusMessage &) {});
-  }
-  m_agent.answer(accept, value);
+  if (m_bluetooth) m_bluetooth->answer(accept, value);
 }
 void Devices::perform(const QString &action, const QVariantMap &args) {
-  if (m_busy || !m_displayTrial.isEmpty()) return;
+  const auto key = actionKey(action, args);
+  const bool wasBusy = m_pending.contains(key);
+  performNow(action, args);
+  Q_EMIT performed(key, wasBusy || !m_displayTrial.isEmpty() ? "busy" : m_pending.contains(key) ? "started"
+                        : m_message == "settingsInvalidInput" ? "invalid" : "done");
+}
+void Devices::performNow(const QString &action, const QVariantMap &args) {
+  // a display change waits for "keep" or its countdown: said so, not swallowed
+  if (!m_displayTrial.isEmpty()) { m_message = "settingsBusyItem"; Q_EMIT changed(); return; }
+  const QString key = actionKey(action, args);
+  // the same target already at work (a connection taking its time): said so, not dropped
+  if (m_pending.contains(key)) { m_message = "settingsBusyItem"; Q_EMIT changed(); return; }
   m_message.clear();
   auto invalid = [this] { m_message = "settingsInvalidInput"; Q_EMIT changed(); };
-  auto begin = [this] { m_busy = true; Q_EMIT changed(); };
-  auto nmAction = [this, begin](const QStringList &command) { begin(); execute("network", "nmcli", QStringList{"--wait", "50"} + command); };
+  auto begin = [this, key, action] { m_pending[key] = action; Q_EMIT changed(); };
+  auto nmAction = [this, begin, key](const QStringList &command) { begin(); execute("network", "nmcli", QStringList{"--wait", "50"} + command, {}, key); };
   const auto id = args.value("id").toString();
   const auto device = args.value("device").toString();
   const bool enabled = args.value("enabled").toBool();
   if (action == "wifiPower" || action == "mobilePower") {
     nmAction({"radio", action == "wifiPower" ? "wifi" : "wwan", enabled ? "on" : "off"});
   } else if (action == "scanWifi") {
+    m_wifiOrder.clear();             // the person asked: ranked by signal again, now
+    refresh("network");
     nmAction({"device", "wifi", "rescan"});
+    // the rescan returns when it is asked for; the networks found come in seconds later (and
+    // nmcli monitor says nothing of them): read again then
+    for (int ms : {3500, 8000}) QTimer::singleShot(ms, this, [this] { refresh("network"); });
   } else if (action == "deviceDisconnect" || action == "deviceConnect") {
     if (!known("network", "devices", "id", device)) { invalid(); return; }
     nmAction({"device", action == "deviceDisconnect" ? "disconnect" : "connect", device});
@@ -689,9 +744,9 @@ void Devices::perform(const QString &action, const QVariantMap &args) {
     if (!uuidValid(id) || !known("network", "profiles", "uuid", id)) { invalid(); return; }
     if (action == "connectionUp") {
       const auto secret = args.value("password").toString();
-      const auto key = args.value("secretKey").toString();
-      if (!validSecret(secret) || (!secret.isEmpty() && !QStringList{"802-11-wireless-security.psk", "gsm.password", "vpn.secrets.password"}.contains(key))) { invalid(); return; }
-      begin(); upConnection(id, secret, key);
+      const auto secretKey = args.value("secretKey").toString();
+      if (!validSecret(secret) || (!secret.isEmpty() && !QStringList{"802-11-wireless-security.psk", "802-1x.password", "gsm.password", "vpn.secrets.password"}.contains(secretKey))) { invalid(); return; }
+      begin(); upConnection(id, secret, args.value("secretKey").toString(), key);
     } else if (action == "autoconnect") nmAction({"connection", "modify", "uuid", id, "connection.autoconnect", enabled ? "yes" : "no"});
     else nmAction({"connection", action == "connectionDown" ? "down" : "delete", "uuid", id});
   } else if (action == "mobileData") {
@@ -711,14 +766,14 @@ void Devices::perform(const QString &action, const QVariantMap &args) {
     }
     if (selected.isEmpty()) { invalid(); return; }
     begin();
-    run("nmcli", {"--wait", "50", "connection", "up", "uuid", id}, [this, other](Result result) {
-      if (!result.ok) { finish(false, "network", errorKey(result.error)); return; }
-      if (other.isEmpty()) { finish(true, "network"); return; }
+    run("nmcli", {"--wait", "50", "connection", "up", "uuid", id}, [this, other, key](Result result) {
+      if (!result.ok) { finish(false, "network", errorKey(result.error), key); return; }
+      if (other.isEmpty()) { finish(true, "network", {}, key); return; }
       auto remaining = std::make_shared<int>(other.size());
       auto success = std::make_shared<bool>(true);
-      for (const auto &uuid : other) run("nmcli", {"--wait", "15", "connection", "down", "uuid", uuid}, [this, remaining, success](Result r) {
+      for (const auto &uuid : other) run("nmcli", {"--wait", "15", "connection", "down", "uuid", uuid}, [this, remaining, success, key](Result r) {
         *success = *success && r.ok;
-        if (--*remaining == 0) finish(*success, "network");
+        if (--*remaining == 0) finish(*success, "network", {}, key);
       }, {}, 18000);
     }, {}, 55000);
   } else if (action == "wifiConnect" || action == "wifiHotspot" || action == "mobileCreate") {
@@ -732,14 +787,15 @@ void Devices::perform(const QString &action, const QVariantMap &args) {
       const auto ssid = args.value("ssid").toString();
       const auto security = args.value("security").toString();
       if (ssid.toUtf8().isEmpty() || ssid.toUtf8().size() > 32 || !clean(ssid, 32)
-          || !QStringList{"open", "wpa-psk", "sae"}.contains(security)
+          || !QStringList{"open", "wpa-psk", "sae", "owe"}.contains(security)
           || !known("network", "devices", "id", device)) { invalid(); return; }
       if (security == "wpa-psk" && !((password.toUtf8().size() >= 8 && password.toUtf8().size() <= 63)
           || QRegularExpression("^[A-Fa-f0-9]{64}$").match(password).hasMatch())) { invalid(); return; }
       if (security == "sae" && (password.isEmpty() || password.toUtf8().size() > 63)) { invalid(); return; }
       settings["connection"] = {{"id", ssid}, {"uuid", uuid}, {"type", "802-11-wireless"}, {"interface-name", device}, {"autoconnect", action == "wifiHotspot" ? false : remember}};
       settings["802-11-wireless"] = {{"ssid", ssid.toUtf8()}, {"mode", action == "wifiHotspot" ? "ap" : "infrastructure"}, {"hidden", args.value("hidden", false).toBool()}};
-      if (security != "open") {
+      if (security == "owe") settings["802-11-wireless-security"] = {{"key-mgmt", "owe"}};
+      else if (security != "open") {
         settings["802-11-wireless-security"] = {{"key-mgmt", security}, {"psk-flags", uint(remember ? 0 : 2)}};
         if (remember) settings["802-11-wireless-security"]["psk"] = password;
         secretKey = "802-11-wireless-security.psk";
@@ -760,15 +816,26 @@ void Devices::perform(const QString &action, const QVariantMap &args) {
       if (!username.isEmpty()) settings["gsm"]["username"] = username;
       if (!password.isEmpty()) settings["gsm"]["password"] = password;
     }
+    // a network saved already (its SSID known): that profile with the password given, no second one
+    if (action == "wifiConnect") {
+      const auto ssid = args.value("ssid").toString();
+      for (const auto &v : m_data.value("network").toMap().value("profiles").toList()) {
+        const auto saved = v.toMap().value("uuid").toString();
+        if (m_wifiSsids.value(saved) != ssid || ssid.isEmpty()) continue;
+        begin();
+        upConnection(saved, password, secretKey, key);
+        return;
+      }
+    }
     settings["ipv4"] = {{"method", action == "wifiHotspot" ? "shared" : "auto"}};
     settings["ipv6"] = {{"method", "auto"}};
     begin();
     bus(nm, "/org/freedesktop/NetworkManager/Settings", "org.freedesktop.NetworkManager.Settings", "AddConnection2",
         {QVariant::fromValue(settings), uint(1), QVariantMap{}},
-        [this, uuid, password, secretKey, remember, action](const QDBusMessage &reply) {
-      if (reply.type() == QDBusMessage::ErrorMessage) { finish(false, "network", errorKey(reply.errorName())); return; }
-      if (action == "mobileCreate") finish(true, "network", "settingsProfileCreated");
-      else upConnection(uuid, remember ? QString() : password, secretKey);
+        [this, uuid, password, secretKey, remember, action, key](const QDBusMessage &reply) {
+      if (reply.type() == QDBusMessage::ErrorMessage) { finish(false, "network", errorKey(reply.errorName() + " " + reply.errorMessage()), key); return; }
+      if (action == "mobileCreate") finish(true, "network", "settingsProfileCreated", key);
+      else upConnection(uuid, remember ? QString() : password, secretKey, key, action == "wifiConnect");
     });
   } else if (action == "vpnImport") {
     const auto type = args.value("type").toString();
@@ -797,49 +864,22 @@ void Devices::perform(const QString &action, const QVariantMap &args) {
       auto s = v.toMap(); if (s["modem"] == id && s["slot"].toInt() == slot && s["canSwitch"].toBool()) found = true;
     }
     if (!found) { invalid(); return; }
-    begin(); executeBus("mobile", mm, id, "org.freedesktop.ModemManager1.Modem", "SetPrimarySimSlot", {uint(slot)});
+    begin(); executeBus("mobile", mm, id, "org.freedesktop.ModemManager1.Modem", "SetPrimarySimSlot", {uint(slot)}, key);
   } else if (action == "simPin" || action == "simPuk") {
     const auto pin = args.value("pin").toString(), puk = args.value("puk").toString();
     if (!m_simIds.contains(id) || !QRegularExpression("^[0-9]{4,8}$").match(pin).hasMatch()
         || (action == "simPuk" && !QRegularExpression("^[0-9]{8}$").match(puk).hasMatch())) { invalid(); return; }
     begin(); executeBus("mobile", mm, id, "org.freedesktop.ModemManager1.Sim", action == "simPin" ? "SendPin" : "SendPuk",
-                       action == "simPin" ? QVariantList{pin} : QVariantList{puk, pin});
+                       action == "simPin" ? QVariantList{pin} : QVariantList{puk, pin}, key);
   } else if (action == "bluetoothPower" || action == "bluetoothScan" || action == "bluetoothVisible") {
-    if (!known("bluetooth", "adapters", "path", id)) { invalid(); return; }
+    if (!known("bluetooth", "adapters", "path", id) || !m_bluetooth) { invalid(); return; }
     begin();
-    if (action == "bluetoothScan") {
-      if (!m_discoveryAdapter.isEmpty()) { finish(false, "bluetooth", "settingsDiscoveryActive"); return; }
-      bus(bluez, id, "org.bluez.Adapter1", "StartDiscovery", {}, [this, id](const QDBusMessage &r) {
-        bool ok = r.type() != QDBusMessage::ErrorMessage;
-        if (ok) { m_discoveryAdapter = id; m_discoveryTimer.start(30000); }
-        finish(ok, "bluetooth");
-      });
-    } else executeBus("bluetooth", bluez, id, props, "Set",
-                      {"org.bluez.Adapter1", action == "bluetoothPower" ? "Powered" : "Discoverable", QVariant::fromValue(QDBusVariant(enabled))});
+    m_bluetooth->perform(action, id, enabled, [this, key](bool ok, const QString &error) { finish(ok, "bluetooth", error, key); });
   } else if (action.startsWith("bluetooth")) {
-    if (!known("bluetooth", "devices", "path", id)) { invalid(); return; }
+    if (!known("bluetooth", "devices", "path", id) || !m_bluetooth) { invalid(); return; }
     if (!QStringList{"bluetoothPair", "bluetoothConnect", "bluetoothDisconnect", "bluetoothForget", "bluetoothTrust"}.contains(action)) { invalid(); return; }
     begin();
-    if (action == "bluetoothPair") {
-      auto pair = [this, id] {
-        m_agent.expectedDevice = id;
-        bus(bluez, id, "org.bluez.Device1", "Pair", {}, [this](const QDBusMessage &r) {
-          m_agent.reset(); finish(r.type() != QDBusMessage::ErrorMessage, "bluetooth");
-        }, 120000);
-      };
-      if (m_agentRegistered) pair();
-      else if (!QDBusConnection::systemBus().registerObject(agentPath, &m_agent, QDBusConnection::ExportAllSlots)) finish(false, "bluetooth");
-      else bus(bluez, "/org/bluez", "org.bluez.AgentManager1", "RegisterAgent", {QVariant::fromValue(QDBusObjectPath(agentPath)), "KeyboardDisplay"},
-        [this, pair](const QDBusMessage &r) {
-          if (r.type() == QDBusMessage::ErrorMessage) { QDBusConnection::systemBus().unregisterObject(agentPath); finish(false, "bluetooth"); }
-          else { m_agentRegistered = true; pair(); }
-        });
-    } else if (action == "bluetoothForget") {
-      QString adapter;
-      for (const auto &v : m_data.value("bluetooth").toMap().value("devices").toList()) if (v.toMap()["path"] == id) adapter = v.toMap()["adapter"].toString();
-      executeBus("bluetooth", bluez, adapter, "org.bluez.Adapter1", "RemoveDevice", {QVariant::fromValue(QDBusObjectPath(id))});
-    } else if (action == "bluetoothTrust") executeBus("bluetooth", bluez, id, props, "Set", {"org.bluez.Device1", "Trusted", QVariant::fromValue(QDBusVariant(enabled))});
-    else executeBus("bluetooth", bluez, id, "org.bluez.Device1", action == "bluetoothConnect" ? "Connect" : "Disconnect", {});
+    m_bluetooth->perform(action, id, enabled, [this, key](bool ok, const QString &error) { finish(ok, "bluetooth", error, key); });
   } else if (action == "audioVolume" || action == "audioMute" || action == "audioDefault" || action == "audioPort") {
     const bool input = args.value("input").toBool();
     if (!known("audio", input ? "sources" : "sinks", "name", id)) { invalid(); return; }
@@ -858,18 +898,18 @@ void Devices::perform(const QString &action, const QVariantMap &args) {
       if (!found) { invalid(); return; }
       command = {"set-" + kind + "-port", id, port};
     }
-    begin(); execute("audio", "pactl", command);
+    begin(); execute("audio", "pactl", command, {}, key);
   } else if (action == "streamMute") {
     if (!known("audio", "streams", "index", id)) { invalid(); return; }
-    begin(); execute("audio", "pactl", {"set-sink-input-mute", id, enabled ? "1" : "0"});
+    begin(); execute("audio", "pactl", {"set-sink-input-mute", id, enabled ? "1" : "0"}, {}, key);
   } else if (action == "brightness") {
     const int value = args.value("value", -1).toInt();
     if (!known("display", "backlights", "name", id) || value < 5 || value > 100) { invalid(); return; }
-    begin(); execute("display", "brightnessctl", {"--device", id, "set", QString::number(value) + '%'});
+    begin(); execute("display", "brightnessctl", {"--device", id, "set", QString::number(value) + '%'}, {}, key);
     Q_EMIT brightnessChosen(value);
   } else if (action == "screenshot") {   // niri saves it and puts it on the clipboard
     if (m_compositor.isEmpty()) { invalid(); return; }
-    begin(); execute("session", "niri", {"msg", "action", "screenshot-screen"});
+    begin(); execute("session", "niri", {"msg", "action", "screenshot-screen"}, {}, key);
   } else if (action == "outputChange") {
     const auto setting = args.value("setting").toString();
     const auto value = args.value("value").toString();
@@ -898,12 +938,12 @@ void Devices::perform(const QString &action, const QVariantMap &args) {
       previous = names[index];
     } else { invalid(); return; }
     begin();
-    run("niri", {"msg", "output", id, setting, value}, [this, id, setting, previous](Result result) {
-      m_busy = false;
+    run("niri", {"msg", "output", id, setting, value}, [this, id, setting, previous, key](Result result) {
       if (result.ok) {
+        m_pending.remove(key);
         m_displayTrial = {{"name", id}, {"setting", setting}, {"previous", previous}, {"seconds", 15}};
         m_displayTimer.start(); Q_EMIT changed();
-      } else finish(false, "display");
+      } else finish(false, "display", {}, key);
     });
   } else if (action == "powerProfile") {
     const auto power = m_data.value("power").toMap();
@@ -911,30 +951,30 @@ void Devices::perform(const QString &action, const QVariantMap &args) {
     begin();
     // Prefer the current name; retry the legacy name only for a missing service.
     bus("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles", props, "Set",
-        {"org.freedesktop.UPower.PowerProfiles", "ActiveProfile", QVariant::fromValue(QDBusVariant(id))}, [this, id](const QDBusMessage &r) {
+        {"org.freedesktop.UPower.PowerProfiles", "ActiveProfile", QVariant::fromValue(QDBusVariant(id))}, [this, id, key](const QDBusMessage &r) {
       if (r.errorName() == "org.freedesktop.DBus.Error.ServiceUnknown")
-        executeBus("power", "net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", props, "Set", {"net.hadess.PowerProfiles", "ActiveProfile", QVariant::fromValue(QDBusVariant(id))});
-      else finish(r.type() != QDBusMessage::ErrorMessage, "power", r.type() == QDBusMessage::ErrorMessage ? errorKey(r.errorName()) : QString());
+        executeBus("power", "net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", props, "Set", {"net.hadess.PowerProfiles", "ActiveProfile", QVariant::fromValue(QDBusVariant(id))}, key);
+      else finish(r.type() != QDBusMessage::ErrorMessage, "power", r.type() == QDBusMessage::ErrorMessage ? errorKey(r.errorName()) : QString(), key);
     });
   } else if (action == "ntp" || action == "timezone") {
     if (action == "timezone" && (id.isEmpty() || id.contains("..") || id.startsWith('/') || !QFileInfo("/usr/share/zoneinfo/" + id).isFile())) { invalid(); return; }
     begin(); executeBus("locale", "org.freedesktop.timedate1", "/org/freedesktop/timedate1", "org.freedesktop.timedate1",
-                        action == "ntp" ? "SetNTP" : "SetTimezone", action == "ntp" ? QVariantList{enabled, true} : QVariantList{id, true});
+                        action == "ntp" ? "SetNTP" : "SetTimezone", action == "ntp" ? QVariantList{enabled, true} : QVariantList{id, true}, key);
   } else if (action == "keyboardLayout") {
     const auto layouts = m_data.value("locale").toMap().value("keyboard").toMap().value("names").toList();
     bool ok = false; const int index = id.toInt(&ok);
     if (m_compositor.isEmpty() || !ok || index < 0 || index >= layouts.size()) { invalid(); return; }
-    begin(); execute("locale", "niri", {"msg", "action", "switch-layout", QString::number(index)});
+    begin(); execute("locale", "niri", {"msg", "action", "switch-layout", QString::number(index)}, {}, key);
   } else if (action == "Suspend" || action == "Reboot" || action == "PowerOff") {
     const auto capability = m_data.value("session").toMap().value(action).toString();
     if (capability != "yes" && capability != "challenge") { invalid(); return; }
-    begin(); executeBus("session", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", action, {true});
+    begin(); executeBus("session", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", action, {true}, key);
   } else if (action == "logout" || action == "lock") {
     if (m_compositor.isEmpty()) { invalid(); return; }
     begin();
-    if (action == "logout") execute("session", "niri", {"msg", "action", "quit", "--skip-confirmation"});
-    else if (!lockScreen().isEmpty()) execute("session", lockScreen(), {"--daemonize"});
-    else execute("session", "swaylock", {"--daemonize", "--color", "0a100b"});
+    if (action == "logout") execute("session", "niri", {"msg", "action", "quit", "--skip-confirmation"}, {}, key);
+    else if (!lockScreen().isEmpty()) execute("session", lockScreen(), {"--daemonize"}, {}, key);
+    else execute("session", "swaylock", {"--daemonize", "--color", "0a100b"}, {}, key);
   } else if (action == "defaultApp") {
     const auto mime = args.value("mime").toString();
     bool allowed = false;
@@ -954,7 +994,7 @@ void Devices::perform(const QString &action, const QVariantMap &args) {
     }
     if (error) g_error_free(error);
     g_object_unref(app);
-    finish(ok, "defaults");
+    finish(ok, "defaults", {}, key);
   } else if (action == "networkAdvanced") {
     if (tool("nm-connection-editor").isEmpty()) { invalid(); return; }
     const bool ok = QProcess::startDetached(tool("nm-connection-editor"), {});
@@ -963,11 +1003,10 @@ void Devices::perform(const QString &action, const QVariantMap &args) {
 }
 
 void Devices::busEvent(const QDBusMessage &) {
-  for (const auto &section : {QString("bluetooth"), QString("mobile")}) {
-    if (!m_data.value(section).toMap().value("available").toBool() || m_pendingRefresh.contains(section)) continue;
-    m_pendingRefresh.insert(section);
-    QTimer::singleShot(300, this, [this, section] { m_pendingRefresh.remove(section); refresh(section); });
-  }
+  const QString section = "mobile";
+  if (!m_data.value(section).toMap().value("available").toBool() || m_pendingRefresh.contains(section)) return;
+  m_pendingRefresh.insert(section);
+  QTimer::singleShot(300, this, [this, section] { m_pendingRefresh.remove(section); refresh(section); });
 }
 
 void Devices::confirmDisplay(bool keep) {
@@ -975,9 +1014,10 @@ void Devices::confirmDisplay(bool keep) {
   m_displayTimer.stop();
   const auto trial = m_displayTrial;
   m_displayTrial.clear();
-  if (keep) { finish(true, "display"); return; }
-  m_busy = true; Q_EMIT changed();
-  execute("display", "niri", {"msg", "output", trial.value("name").toString(), trial.value("setting").toString(), trial.value("previous").toString()});
+  if (keep) { finish(true, "display", {}, "display"); return; }
+  m_pending["display"] = "displayRevert";
+  Q_EMIT changed();
+  execute("display", "niri", {"msg", "output", trial.value("name").toString(), trial.value("setting").toString(), trial.value("previous").toString()}, {}, "display");
 }
 
 void Devices::refreshDefaults() {

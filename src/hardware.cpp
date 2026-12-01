@@ -141,8 +141,12 @@ int Hardware::chargeLimit() const { return m_threshold.isEmpty() ? 0 : readLine(
 bool Hardware::chargeLimitWritable() const { return !m_threshold.isEmpty() && QFileInfo(m_threshold).isWritable(); }
 bool Hardware::setChargeLimit(int percent) {
   if (!chargeLimitWritable() || percent < 50 || percent > 100) return false;
+  // unbuffered and closed before telling: sysfs takes (or refuses, EINVAL) the value on the
+  // write itself — the shown limit is then read back as the kernel has it
   QFile f(m_threshold);
-  const bool ok = f.open(QIODevice::WriteOnly) && f.write(QByteArray::number(percent)) > 0;
+  bool ok = f.open(QIODevice::WriteOnly | QIODevice::Unbuffered) && f.write(QByteArray::number(percent)) > 0;
+  f.close();
+  ok = ok && f.error() == QFileDevice::NoError;
   Q_EMIT changed();
   return ok;
 }

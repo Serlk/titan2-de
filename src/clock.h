@@ -20,6 +20,7 @@ class Notifications;
 // through the RTC owner (t2-powerd) when there is one.
 class Clock : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Clock")
   Q_PROPERTY(QVariantList alarms READ alarms NOTIFY changed)
   Q_PROPERTY(QVariantMap settings READ settings NOTIFY changed)
   Q_PROPERTY(QVariantMap ringing READ ringing NOTIFY changed)          // {} or {id, label, time, timer}

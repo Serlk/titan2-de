@@ -9,6 +9,7 @@
 // changes; this class only reads and writes the subset the shell exposes.
 class Keyboard : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::Keyboard")
   Q_PROPERTY(bool available READ available NOTIFY changed)
   Q_PROPERTY(QVariantList layouts READ layouts NOTIFY changed)
   Q_PROPERTY(QVariantMap options READ options NOTIFY changed)

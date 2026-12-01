@@ -1,4 +1,5 @@
 #include "qmlcache.h"
+#include "icontheme.h"
 #include "chrome.h"
 #include "control.h"
 #include "shell.h"
@@ -78,22 +79,7 @@ int main(int argc, char **argv) {
   qputenv("QT_QPA_PLATFORMTHEME", "generic");
   QGuiApplication app(argc, argv);
   useBuildQmlCache("shell");   // a new build never runs the old QML
-  // Program icons come from the icon theme; without a platform theme Qt knows none.
-  // Use the desktop's (GNOME's setting, as GTK programs do), else Adwaita, then hicolor.
-  if (QIcon::themeName().isEmpty() || QIcon::themeName() == "hicolor") {
-    QString theme = "Adwaita";
-    if (auto *source = g_settings_schema_source_get_default())
-      if (auto *schema = g_settings_schema_source_lookup(source, "org.gnome.desktop.interface", TRUE)) {
-        auto *settings = g_settings_new_full(schema, nullptr, nullptr);
-        char *name = g_settings_get_string(settings, "icon-theme");
-        if (name && *name) theme = QString::fromUtf8(name);
-        g_free(name);
-        g_object_unref(settings);
-        g_settings_schema_unref(schema);
-      }
-    QIcon::setThemeName(theme);
-  }
-  QIcon::setFallbackThemeName("hicolor");
+  useDesktopIconTheme();
   QQuickStyle::setStyle("Basic");
   app.setOrganizationName("FieldSignal");
   app.setApplicationName("Prototype");
@@ -125,6 +111,7 @@ int main(int argc, char **argv) {
   Control control(&shell);
   if (compositor == "niri") {
     shell.connectCompositor(qEnvironmentVariable("NIRI_SOCKET"));
+    shell.startRemote();       // Settings, a program of its own, reaches the shell through it
     const auto socket = qEnvironmentVariable("FIELD_SIGNAL_CONTROL");
     if (socket.isEmpty() || !control.listen(socket)) {
       qCritical("Cannot open private FIELD_SIGNAL_CONTROL socket");

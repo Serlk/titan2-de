@@ -1,33 +1,18 @@
 import QtQuick
+import QtCore as QtCore
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 
 Item {
     id: root
-    readonly property bool modalOpen: vpnFile.visible
-    function closeDialogs() { if (vpnFile.visible) { vpnFile.close(); return true; } return false; }
+    readonly property bool modalOpen: false
+    function closeDialogs() { return false; }
     property string section: "network"
     property var controller
     readonly property var service: Shell.devices
     readonly property var state: service.data[section === "vpn" ? "network" : section] || ({})
     function action(name, args) { service.perform(name, args || {}); }
-    function wifiForm(network) {
-        const devices = (service.data.network.devices || []).filter(d => d.type === "wifi");
-        if (!devices.length) return;
-        const security = network ? network.security : "";
-        if (security.includes("802.1X") || security.includes("WEP") || security.includes("OWE")) {
-            controller.ask("networkAdvanced", {}, "advancedNetwork", "enterpriseHint", []);
-            return;
-        }
-        const mode = security.includes("WPA3") ? "sae" : security.includes("WPA") ? "wpa-psk" : "open";
-        controller.ask("wifiConnect", {device: network ? network.device : devices[0].id, hidden: !network}, "connectWifi", "wifiPasswordHint", [
-            {key: "ssid", label: "SSID", value: network ? network.ssid : ""},
-            {key: "security", label: Theme.text("security"), kind: "choice", value: network ? mode : "wpa-psk", choices: [{label: "WPA / WPA2", value: "wpa-psk"}, {label: "WPA3", value: "sae"}, {label: Theme.text("openNetwork"), value: "open"}]},
-            {key: "password", label: Theme.text("password"), secret: true},
-            {key: "remember", label: Theme.text("rememberNetwork"), kind: "toggle", value: true}
-        ]);
-    }
     ScrollView {
         id: scroll
         objectName: "deviceScroll"
@@ -60,9 +45,7 @@ Item {
                 Layout.preferredHeight: item ? item.implicitHeight : 0
                 sourceComponent: {
                     switch (root.section) {
-                    case "network": return networkPage;
                     case "mobile": return mobilePage;
-                    case "vpn": return vpnPage;
                     case "bluetooth": return bluetoothPage;
                     case "audio": return audioPage;
                     case "notifications": return notificationsPage;
@@ -78,75 +61,6 @@ Item {
         }
     }
     Component {
-        id: networkPage
-        ColumnLayout {
-            spacing: 10
-            SettingCard {
-                Layout.fillWidth: true
-                RowLayout {
-                    Layout.fillWidth: true
-                    Glyph { name: "wifi"; color: Theme.accent }
-                    TypeText { text: "Wi-Fi"; Layout.fillWidth: true; font.bold: true }
-                    ControlButton {
-                        objectName: "wifiPower"
-                        text: Theme.text((root.state.wifiEnabled === true) ? "on" : "off")
-                        selected: (root.state.wifiEnabled === true) || false
-                        enabled: root.state.available === true && root.state.wifiHardware === true && !service.busy
-                        onClicked: root.action("wifiPower", {enabled: !(root.state.wifiEnabled === true)})
-                    }
-                }
-                TypeText {
-                    text: Theme.text(root.state.wifiHardware ? "wifiHint" : "wifiHardwareUnavailable")
-                    color: Theme.muted; font.pixelSize: Theme.small; wrapMode: Text.Wrap; Layout.fillWidth: true
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    ControlButton { text: Theme.text("scan"); Layout.fillWidth: true; enabled: (root.state.wifiEnabled === true) && !service.busy; onClicked: root.action("scanWifi") }
-                    ControlButton { text: Theme.text("hiddenNetwork"); Layout.fillWidth: true; enabled: (root.state.wifiEnabled === true) && !service.busy; onClicked: root.wifiForm(null) }
-                }
-            }
-            ControlButton {
-                text: Theme.text("hotspot")
-                Layout.fillWidth: true
-                onClicked: Shell.openSettingsSection("hotspot")
-            }
-            Repeater {
-                model: root.state.networks || []
-                delegate: ControlButton {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    implicitHeight: 56
-                    enabled: !service.busy
-                    text: modelData.ssid + " · " + modelData.signal + "% · " + (modelData.security || Theme.text("openNetwork"))
-                    selected: modelData.active
-                    onClicked: {
-                        if (modelData.active) root.controller.confirm("deviceDisconnect", {device: modelData.device}, "disconnect", "disconnectHint");
-                        else root.wifiForm(modelData);
-                    }
-                }
-            }
-            TypeText { visible: (root.state.wifiEnabled === true) && !(root.state.networks || []).length; text: Theme.text("noNetworks"); color: Theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
-            SectionLabel { text: Theme.text("interfaces"); Layout.fillWidth: true }
-            Repeater {
-                model: (service.data.network || {}).devices || []
-                delegate: SettingCard {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    TypeText { text: modelData.id + " / " + modelData.type; font.family: Theme.mono; Layout.fillWidth: true }
-                    TypeText { text: modelData.connection + " · " + modelData.state; font.pixelSize: Theme.small; color: Theme.muted; Layout.fillWidth: true }
-                    ControlButton {
-                        text: Theme.text(modelData.state === "connected" ? "disconnect" : "connect")
-                        enabled: !service.busy && ["wifi", "ethernet", "gsm"].includes(modelData.type)
-                        Layout.fillWidth: true
-                        onClicked: root.controller.confirm(modelData.state === "connected" ? "deviceDisconnect" : "deviceConnect", {device: modelData.id}, "networkSettings", "disconnectHint")
-                    }
-                }
-            }
-            NetworkProfiles { controller: root.controller; Layout.fillWidth: true }
-            ControlButton { text: Theme.text("advancedNetwork"); Layout.fillWidth: true; enabled: root.state.advancedAvailable || false; onClicked: root.action("networkAdvanced") }
-        }
-    }
-    Component {
         id: mobilePage
         // Two SIMs = two modems (modemmanager-frontend.md): a card per SIM, live from the phone
         // layer (Shell.modem, ModemManager signals); mobile data is SIM 1's NetworkManager profile
@@ -156,7 +70,7 @@ Item {
             readonly property var net: service.data.network || ({})
             readonly property var dataProfile: net.mobileData || ({})
             readonly property var sig: Shell.signalStatus || ({})
-            readonly property bool dual: Shell.modem.dual || Shell.modem.lines.length > 2
+            readonly property bool dual: Shell.modem.dual || Theme.simLines.length > 2
             readonly property var simChoices: [{label: Theme.text("simAsk"), value: "ask"}, {label: "SIM 1", value: "1"}, {label: "SIM 2", value: "2"}]
             TypeText {
                 visible: !Shell.phoneEnabled || !Shell.modem.service
@@ -184,7 +98,7 @@ Item {
                         objectName: "mobileData"
                         text: Theme.text(mobile.dataProfile.active ? "on" : "off")
                         selected: mobile.dataProfile.active === true
-                        enabled: !!mobile.dataProfile.uuid && !service.busy
+                        enabled: !!mobile.dataProfile.uuid
                         onClicked: root.action("mobileData", {enabled: !mobile.dataProfile.active})
                     }
                 }
@@ -192,7 +106,7 @@ Item {
                     visible: mobile.sig.dataStalled === true
                     Layout.fillWidth: true
                     TypeText { text: Theme.text("dataStalled"); color: Theme.danger; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                    ControlButton { text: Theme.text("retry"); enabled: !service.busy; onClicked: Shell.retryData() }
+                    ControlButton { text: Theme.text("retry"); onClicked: Shell.retryData() }
                 }
                 TypeText {
                     text: Theme.text("dataSim1Hint")
@@ -247,10 +161,26 @@ Item {
                         selected: Shell.telephony.rememberSim
                         onClicked: Shell.telephony.setPreference("rememberSim", !Shell.telephony.rememberSim)
                     }
+                    // headsets and cars in a call (BT-CALLS-for-DE.md §4.2, §5.3)
+                    TypeText { text: Theme.text("autoHandsfree"); Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    ControlButton {
+                        objectName: "autoHandsfree"
+                        text: Theme.text(phoneSaved.autoHandsfree ? "on" : "off")
+                        selected: phoneSaved.autoHandsfree
+                        onClicked: phoneSaved.autoHandsfree = !phoneSaved.autoHandsfree
+                    }
+                    TypeText { text: Theme.text("headsetDial"); Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    ControlButton {
+                        objectName: "headsetDial"
+                        text: Theme.text(phoneSaved.headsetDial ? "on" : "off")
+                        selected: phoneSaved.headsetDial
+                        onClicked: phoneSaved.headsetDial = !phoneSaved.headsetDial
+                    }
+                    QtCore.Settings { id: phoneSaved; category: "phone"; property bool autoHandsfree: true; property bool headsetDial: true }
                 }
             }
             Repeater {
-                model: Shell.phoneEnabled ? Shell.modem.lines : []
+                model: Shell.phoneEnabled ? Theme.simLines : []
                 delegate: SettingCard {
                     id: simCard
                     required property var modelData
@@ -410,7 +340,7 @@ Item {
                         visible: simCard.line.data
                         text: Theme.text("addApn")
                         Layout.fillWidth: true
-                        enabled: simCard.line.iccid.length > 0 && !service.busy && mobile.net.available === true
+                        enabled: simCard.line.iccid.length > 0 && mobile.net.available === true
                         onClicked: root.controller.ask("mobileCreate", {iccid: simCard.line.iccid}, "addApn", "apnHint", [
                             {key: "name", label: Theme.text("profileName"), value: "mobile"},
                             {key: "apn", label: "APN", placeholder: simCard.line.operatorCode === "25020" ? "internet.tele2.ru" : "internet"},
@@ -426,30 +356,12 @@ Item {
         }
     }
     Component {
-        id: vpnPage
-        ColumnLayout {
-            spacing: 10
-            TypeText { text: Theme.text("vpnImportHint"); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.small; Layout.fillWidth: true }
-            RowLayout {
-                Layout.fillWidth: true
-                ControlButton { text: "WireGuard +"; Layout.fillWidth: true; enabled: root.state.available === true && !service.busy; onClicked: { vpnFile.vpnType = "wireguard"; vpnFile.open(); } }
-                ControlButton { text: "OpenVPN +"; Layout.fillWidth: true; enabled: root.state.available === true && !service.busy; onClicked: { vpnFile.vpnType = "openvpn"; vpnFile.open(); } }
-            }
-            NetworkProfiles { controller: root.controller; kind: "vpn"; Layout.fillWidth: true }
-            ControlButton { text: Theme.text("advancedNetwork"); Layout.fillWidth: true; enabled: root.state.advancedAvailable || false; onClicked: root.action("networkAdvanced") }
-        }
-    }
-    FileDialog {
-        id: vpnFile
-        property string vpnType: "wireguard"
-        title: Theme.text("vpnImport")
-        nameFilters: vpnType === "wireguard" ? ["WireGuard (*.conf)", "All files (*)"] : ["OpenVPN (*.ovpn)", "All files (*)"]
-        onAccepted: root.controller.ask("vpnImport", {type: vpnType, file: decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))}, "vpnImport", "vpnImportConfirm", [])
-    }
-    Component {
         id: bluetoothPage
         ColumnLayout {
             spacing: 10
+            // the headsets' codecs follow PipeWire while the page is open
+            Component.onCompleted: if (Shell.btAudio) Shell.btAudio.watch(true)
+            Component.onDestruction: if (Shell.btAudio) Shell.btAudio.watch(false)
             Repeater {
                 model: (service.data.bluetooth || {}).adapters || []
                 delegate: SettingCard {
@@ -458,26 +370,30 @@ Item {
                     TypeText { text: modelData.name; font.bold: true; Layout.fillWidth: true }
                     RowLayout {
                         Layout.fillWidth: true
-                        ControlButton { text: Theme.text(modelData.powered ? "on" : "off"); selected: modelData.powered; enabled: !service.busy; Layout.fillWidth: true; onClicked: root.action("bluetoothPower", {id: modelData.path, enabled: !modelData.powered}) }
-                        ControlButton { text: Theme.text(modelData.discovering ? "scanning" : "scan"); enabled: modelData.powered && !modelData.discovering && !service.busy; Layout.fillWidth: true; onClicked: root.action("bluetoothScan", {id: modelData.path}) }
-                        ControlButton { text: Theme.text("discoverable"); selected: modelData.discoverable; enabled: modelData.powered && !service.busy; onClicked: root.action("bluetoothVisible", {id: modelData.path, enabled: !modelData.discoverable}) }
+                        ControlButton { text: Theme.text(modelData.powered ? "on" : "off"); selected: modelData.powered; working: service.pending[modelData.path] === "bluetoothPower"; Layout.fillWidth: true; onClicked: root.action("bluetoothPower", {id: modelData.path, enabled: !modelData.powered}) }
+                        ControlButton { text: Theme.text(modelData.discovering ? "scanning" : "scan"); enabled: modelData.powered && !modelData.discovering; Layout.fillWidth: true; onClicked: root.action("bluetoothScan", {id: modelData.path}) }
+                        ControlButton { text: Theme.text("discoverable"); selected: modelData.discoverable; enabled: modelData.powered; onClicked: root.action("bluetoothVisible", {id: modelData.path, enabled: !modelData.discoverable}) }
                     }
                 }
             }
+            TapGuard { id: btGuard }
             Repeater {
                 // The shared section state can change before the Loader replaces
                 // this page. Never bind Bluetooth delegates to network devices.
                 model: (service.data.bluetooth || {}).devices || []
+                onModelChanged: btGuard.note(model, d => d.path)
                 delegate: SettingCard {
                     required property var modelData
+                    required property int index
                     Layout.fillWidth: true
                     TypeText { text: modelData.name; font.bold: true; Layout.fillWidth: true }
                     TypeText { text: modelData.address + " · " + Theme.text(modelData.connected ? "netConnected" : modelData.paired ? "paired" : "notPaired") + (modelData.battery >= 0 ? " · " + modelData.battery + "%" : ""); color: Theme.muted; font.pixelSize: Theme.small; Layout.fillWidth: true }
+                    BtCodecs { visible: modelData.connected; address: modelData.address; Layout.fillWidth: true }
                     RowLayout {
                         Layout.fillWidth: true
-                        ControlButton { text: Theme.text(modelData.paired ? modelData.connected ? "disconnect" : "connect" : "pair"); Layout.fillWidth: true; enabled: !service.busy; onClicked: root.action(modelData.paired ? modelData.connected ? "bluetoothDisconnect" : "bluetoothConnect" : "bluetoothPair", {id: modelData.path}) }
-                        ControlButton { text: Theme.text("trusted"); selected: modelData.trusted; enabled: modelData.paired && !service.busy; onClicked: root.action("bluetoothTrust", {id: modelData.path, enabled: !modelData.trusted}) }
-                        ControlButton { text: Theme.text("forget"); destructive: true; enabled: !service.busy; onClicked: root.controller.confirm("bluetoothForget", {id: modelData.path}, "forget", "forgetBluetoothHint") }
+                        ControlButton { text: Theme.text(modelData.paired ? modelData.connected ? "disconnect" : "connect" : "pair"); Layout.fillWidth: true; working: service.pending[modelData.path] !== undefined; onClicked: if (btGuard.settled(index)) root.action(modelData.paired ? modelData.connected ? "bluetoothDisconnect" : "bluetoothConnect" : "bluetoothPair", {id: modelData.path}) }
+                        ControlButton { text: Theme.text("trusted"); selected: modelData.trusted; enabled: modelData.paired; onClicked: if (btGuard.settled(index)) root.action("bluetoothTrust", {id: modelData.path, enabled: !modelData.trusted}) }
+                        ControlButton { text: Theme.text("forget"); destructive: true; onClicked: if (btGuard.settled(index)) root.controller.confirm("bluetoothForget", {id: modelData.path}, "forget", "forgetBluetoothHint") }
                     }
                 }
             }
@@ -623,7 +539,6 @@ Item {
                                     value: modelData.volume
                                     Layout.fillWidth: true
                                     implicitHeight: Theme.touchTarget
-                                    enabled: !service.busy
                                     Accessible.name: Theme.text("volume")
                                     onPressedChanged: if (!pressed) root.action("audioVolume", {id: modelData.name, input: audioGroup.modelData.input, value: Math.round(value)})
                                     Keys.onReleased: event => { if ([Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End].includes(event.key)) root.action("audioVolume", {id: modelData.name, input: audioGroup.modelData.input, value: Math.round(value)}); }
@@ -632,8 +547,8 @@ Item {
                             }
                             RowLayout {
                                 Layout.fillWidth: true
-                                ControlButton { text: Theme.text("mute"); selected: modelData.mute; Layout.fillWidth: true; enabled: !service.busy; onClicked: root.action("audioMute", {id: modelData.name, input: audioGroup.modelData.input, enabled: !modelData.mute}) }
-                                ControlButton { text: Theme.text("defaultDevice"); selected: modelData.default; Layout.fillWidth: true; enabled: !service.busy; onClicked: root.action("audioDefault", {id: modelData.name, input: audioGroup.modelData.input}) }
+                                ControlButton { text: Theme.text("mute"); selected: modelData.mute; Layout.fillWidth: true; onClicked: root.action("audioMute", {id: modelData.name, input: audioGroup.modelData.input, enabled: !modelData.mute}) }
+                                ControlButton { text: Theme.text("defaultDevice"); selected: modelData.default; Layout.fillWidth: true; onClicked: root.action("audioDefault", {id: modelData.name, input: audioGroup.modelData.input}) }
                             }
                             SettingChoice {
                                 Layout.fillWidth: true
@@ -641,23 +556,54 @@ Item {
                                 model: modelData.ports
                                 textRole: "description"; valueRole: "name"
                                 currentIndex: modelData.ports.findIndex(p => p.name === modelData.activePort)
-                                enabled: !service.busy
                                 onActivated: root.action("audioPort", {id: modelData.name, input: audioGroup.modelData.input, port: currentValue})
                             }
                         }
                     }
                 }
             }
+            // the programs: playing now, or bound to an output earlier (the binding stays when the
+            // default output changes — headphones connected — and comes back with the device)
             SectionLabel { text: Theme.text("applicationAudio"); Layout.fillWidth: true }
+            TypeText { text: Theme.text("appOutputHint"); wrapMode: Text.Wrap; font.pixelSize: Theme.small; color: Theme.muted; Layout.fillWidth: true }
             Repeater {
-                model: root.state.streams || []
-                delegate: ControlButton {
+                id: appAudio
+                readonly property var outputs: [{name: "", description: Theme.text("followDefaultOutput")}]
+                    .concat((root.state.sinks || []).map(s => ({name: s.name, description: s.description || s.name})))
+                model: {
+                    const streams = root.state.streams || [], routes = root.state.routes || [];
+                    let apps = [];
+                    for (const st of streams) if (!apps.some(a => a.app === st.name)) apps.push({app: st.name, stream: st});
+                    for (const r of routes) if (!apps.some(a => a.app === r.app)) apps.push({app: r.app, stream: null});
+                    return apps.map(a => Object.assign(a, {route: (routes.find(r => r.app === a.app) || {}).sink || ""}));
+                }
+                delegate: SettingCard {
                     required property var modelData
+                    objectName: "appAudio-" + modelData.app
                     Layout.fillWidth: true
-                    text: modelData.name + " · " + Theme.text(modelData.mute ? "muted" : "audible")
-                    selected: !modelData.mute
-                    enabled: !service.busy
-                    onClicked: root.action("streamMute", {id: String(modelData.index), enabled: !modelData.mute})
+                    RowLayout {
+                        Layout.fillWidth: true
+                        TypeText {
+                            text: modelData.app + (modelData.stream ? "" : " · " + Theme.text("notPlaying"))
+                            font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true
+                        }
+                        ControlButton {
+                            visible: !!modelData.stream
+                            text: Theme.text(modelData.stream && modelData.stream.mute ? "muted" : "audible")
+                            selected: !!modelData.stream && !modelData.stream.mute
+                            onClicked: root.action("streamMute", {id: String(modelData.stream.index), enabled: !modelData.stream.mute})
+                        }
+                    }
+                    SettingChoice {
+                        objectName: "appOutput-" + modelData.app
+                        Layout.fillWidth: true
+                        model: appAudio.outputs
+                        textRole: "description"; valueRole: "name"
+                        // a binding to a device that is not here now still shows as bound
+                        displayText: currentIndex < 0 ? Theme.text("boundOutputAway") : currentText
+                        currentIndex: appAudio.outputs.findIndex(o => o.name === modelData.route)
+                        onActivated: Shell.devices.setAudioRoute(modelData.app, currentValue)
+                    }
                 }
             }
         }
@@ -681,7 +627,7 @@ Item {
                     ControlButton {
                         objectName: "autoBrightness"
                         text: Theme.text(Shell.powerManager.autoBrightness ? "on" : "off")
-                        highlighted: Shell.powerManager.autoBrightness
+                        selected: Shell.powerManager.autoBrightness
                         onClicked: Shell.powerManager.setAutoBrightness(!Shell.powerManager.autoBrightness)
                     }
                 }
@@ -699,7 +645,7 @@ Item {
                             id: brightness
                             from: 5; to: 100; stepSize: 1; value: modelData.value
                             Layout.fillWidth: true; implicitHeight: Theme.touchTarget
-                            enabled: modelData.controllable && !service.busy
+                            enabled: modelData.controllable
                             Accessible.name: Theme.text("brightness")
                             onPressedChanged: if (!pressed) root.action("brightness", {id: modelData.name, value: Math.round(value)})
                             Keys.onReleased: event => { if ([Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End].includes(event.key)) root.action("brightness", {id: modelData.name, value: Math.round(value)}); }
@@ -720,18 +666,26 @@ Item {
                         Layout.fillWidth: true
                         ControlButton {
                             text: Theme.text("resolution")
-                            Layout.fillWidth: true; enabled: !service.busy
-                            onClicked: root.controller.ask("outputChange", {id: modelData.name, setting: "mode"}, "resolution", "displaySessionHint", [{key: "value", label: Theme.text("resolution"), kind: "choice", value: "", choices: modelData.modes.map(m => ({label: m.width + " × " + m.height + " / " + (m.refresh_rate / 1000).toFixed(2) + " Hz", value: m.width + "x" + m.height + "@" + (m.refresh_rate / 1000).toFixed(3)}))}])
+                            Layout.fillWidth: true
+                            onClicked: root.controller.ask("outputChange", {id: modelData.name, setting: "mode"}, "resolution", "displaySessionHint", [{key: "value", label: Theme.text("resolution"), kind: "choice",
+                                // the mode in use, chosen already (Apply alone changes nothing)
+                                value: (m => m ? m.width + "x" + m.height + "@" + (m.refresh_rate / 1000).toFixed(3) : "")(modelData.modes[modelData.currentMode]),
+                                choices: modelData.modes.map(m => ({label: m.width + " × " + m.height + " / " + (m.refresh_rate / 1000).toFixed(2) + " Hz", value: m.width + "x" + m.height + "@" + (m.refresh_rate / 1000).toFixed(3)}))}])
                         }
                         ControlButton {
                             text: Theme.text("scale")
-                            Layout.fillWidth: true; enabled: !service.busy
-                            onClicked: root.controller.ask("outputChange", {id: modelData.name, setting: "scale"}, "scale", "displaySessionHint", [{key: "value", label: Theme.text("scale"), kind: "choice", value: String(modelData.logical ? modelData.logical.scale : 1), choices: ["1", "1.25", "1.5", "1.75", "2", "2.5", "3"].map(v => ({label: "×" + v, value: v}))}])
+                            Layout.fillWidth: true
+                            onClicked: root.controller.ask("outputChange", {id: modelData.name, setting: "scale"}, "scale", "displaySessionHint", [{key: "value", label: Theme.text("scale"), kind: "choice", value: String(modelData.logical ? modelData.logical.scale : 1),
+                                // the scale in use is offered even when it is not one of the usual steps
+                                choices: [...new Set(["1", "1.25", "1.5", "1.75", "2", "2.5", "3"].concat(modelData.logical ? [String(modelData.logical.scale)] : []))]
+                                         .sort((a, b) => Number(a) - Number(b)).map(v => ({label: "×" + v, value: v}))}])
                         }
                         ControlButton {
                             text: Theme.text("rotation")
-                            Layout.fillWidth: true; enabled: !service.busy
-                            onClicked: root.controller.ask("outputChange", {id: modelData.name, setting: "transform"}, "rotation", "displaySessionHint", [{key: "value", label: Theme.text("rotation"), kind: "choice", value: "normal", choices: ["normal", "90", "180", "270"].map(v => ({label: v, value: v}))}])
+                            Layout.fillWidth: true
+                            onClicked: root.controller.ask("outputChange", {id: modelData.name, setting: "transform"}, "rotation", "displaySessionHint", [{key: "value", label: Theme.text("rotation"), kind: "choice",
+                                value: modelData.logical && modelData.logical.transform ? String(modelData.logical.transform).toLowerCase() : "normal",
+                                choices: ["normal", "90", "180", "270"].map(v => ({label: v, value: v}))}])
                         }
                     }
                     TypeText { text: modelData.logical ? modelData.logical.width + " × " + modelData.logical.height + " · ×" + modelData.logical.scale : Theme.text("off"); font.pixelSize: Theme.small; color: Theme.muted; Layout.fillWidth: true }
@@ -815,7 +769,7 @@ Item {
                         selected: Shell.hardware.chargeLimit === modelData
                         enabled: Shell.hardware.chargeLimitWritable
                         Layout.fillWidth: true
-                        onClicked: Shell.hardware.setChargeLimit(modelData)
+                        onClicked: Theme.call("hardware", "setChargeLimit", [modelData])
                     }
                 }
             }
@@ -832,7 +786,7 @@ Item {
                     required property string modelData
                     text: Theme.text(modelData)
                     selected: root.state.activeProfile === modelData
-                    Layout.fillWidth: true; enabled: !service.busy
+                    Layout.fillWidth: true
                     onClicked: root.action("powerProfile", {id: modelData})
                 }
             }
@@ -915,10 +869,10 @@ Item {
                 Layout.fillWidth: true
                 TypeText { text: Theme.text("timezone") + " / " + (root.state.timezone || "—"); Layout.fillWidth: true }
                 ControlButton {
-                    text: Theme.text("changeTimezone"); Layout.fillWidth: true; enabled: root.state.available === true && !service.busy
+                    text: Theme.text("changeTimezone"); Layout.fillWidth: true; enabled: root.state.available === true
                     onClicked: root.controller.ask("timezone", {}, "timezone", "timezoneHint", [{key: "id", label: Theme.text("timezone"), value: root.state.timezone || "", placeholder: "Europe/Moscow"}])
                 }
-                ControlButton { text: Theme.text("automaticTime"); selected: root.state.ntp || false; Layout.fillWidth: true; enabled: (root.state.canNtp === true) && !service.busy; onClicked: root.action("ntp", {enabled: !root.state.ntp}) }
+                ControlButton { text: Theme.text("automaticTime"); selected: root.state.ntp || false; Layout.fillWidth: true; enabled: root.state.canNtp === true; onClicked: root.action("ntp", {enabled: !root.state.ntp}) }
                 TypeText { text: Theme.text(root.state.synchronized ? "timeSynchronized" : "timeNotSynchronized"); font.pixelSize: Theme.small; color: Theme.muted; Layout.fillWidth: true }
             }
             SectionLabel { text: Theme.text("weatherCity"); Layout.fillWidth: true }
@@ -954,12 +908,11 @@ Item {
                     Layout.fillWidth: true
                     text: modelData
                     selected: root.state.keyboard.current_idx === index
-                    enabled: !service.busy
                     onClicked: root.action("keyboardLayout", {id: String(index)})
                 }
             }
             TypeText { visible: !Shell.keyboard.available; text: Theme.text("keyboardSettingsHint"); color: Theme.muted; font.pixelSize: Theme.small; Layout.fillWidth: true; wrapMode: Text.Wrap }
-            ControlButton { text: Theme.text("language"); Layout.fillWidth: true; onClicked: root.controller.navigate("appearance") }
+            ControlButton { text: Theme.text("language"); Layout.fillWidth: true; onClicked: root.controller.navigate("appearance/tune") }
         }
     }
     Component {
@@ -1009,7 +962,7 @@ Item {
                         model: modelData.apps
                         textRole: "name"; valueRole: "id"
                         currentIndex: modelData.apps.findIndex(a => a.id === modelData.current)
-                        enabled: modelData.apps.length > 0 && !service.busy
+                        enabled: modelData.apps.length > 0
                         onActivated: root.action("defaultApp", {id: currentValue, mime: modelData.mime})
                     }
                     TypeText {
@@ -1028,13 +981,19 @@ Item {
             TypeText { text: Theme.text("userAccount") + " / " + (root.state.user || "—"); font.family: Theme.mono; Layout.fillWidth: true }
             TypeText { text: Theme.text("sessionPowerHint"); wrapMode: Text.Wrap; color: Theme.muted; Layout.fillWidth: true }
             Repeater {
-                model: [{id: "lock", title: "lockScreen", enabled: root.state.lockAvailable}, {id: "logout", title: "logout", enabled: root.state.compositorAvailable}, {id: "Suspend", title: "suspend", enabled: ["yes", "challenge"].includes(root.state.Suspend)}, {id: "Reboot", title: "reboot", enabled: ["yes", "challenge"].includes(root.state.Reboot)}, {id: "PowerOff", title: "shutdown", enabled: ["yes", "challenge"].includes(root.state.PowerOff)}]
+                // the phone has no logind: restart and power-off go the power menu's way (Power,
+                // doas), suspend is the phone's own (the screen off)
+                readonly property bool phone: Shell.powerManager.device === true
+                model: [{id: "lock", title: "lockScreen", enabled: root.state.lockAvailable}, {id: "logout", title: "logout", enabled: root.state.compositorAvailable},
+                        {id: "Suspend", title: "suspend", enabled: ["yes", "challenge"].includes(root.state.Suspend)},
+                        {id: phone ? "power:reboot" : "Reboot", title: "reboot", enabled: phone || ["yes", "challenge"].includes(root.state.Reboot)},
+                        {id: phone ? "power:poweroff" : "PowerOff", title: "shutdown", enabled: phone || ["yes", "challenge"].includes(root.state.PowerOff)}]
                 delegate: ControlButton {
                     required property var modelData
                     text: Theme.text(modelData.title)
                     Layout.fillWidth: true
-                    enabled: modelData.enabled === true && !service.busy
-                    destructive: ["logout", "Reboot", "PowerOff"].includes(modelData.id)
+                    enabled: modelData.enabled === true
+                    destructive: ["logout", "Reboot", "PowerOff", "power:reboot", "power:poweroff"].includes(modelData.id)
                     onClicked: root.controller.confirm(modelData.id, {}, modelData.title, modelData.id === "logout" ? "logoutHint" : "sessionPowerHint")
                 }
             }

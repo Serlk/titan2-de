@@ -340,12 +340,15 @@ bool Shell::activatePanel(const QString &action) {
     Q_EMIT raiseRequested();
   } else if (action == "controls") showFieldControls();
   else if (action == "notifications") showNotifications();
-  else if (action == "configure") { presentPage("settings"); Q_EMIT panelSettingsRequested(); }
+  else if (action == "configure") openSettings("panel");
+  else if (action == "settings") openSettings();
   else presentPage(action);
   return true;
 }
 QVariantMap Shell::panelStatus() const {
   return {{"unread", m_notifications.unread()}, {"notification", m_notifications.banner()}, {"banner", m_ownBanner ? QVariantMap() : m_notifications.bannerItem()}, {"media", m_media.current()}, {"signal", signalStatus()}, {"wifi", m_wifi},
+          {"bluetooth", m_bluetooth},
+          {"privacy", QVariantMap{{"camera", m_privacy.camera()}, {"cameraApps", m_privacy.cameraApps()}, {"gnss", m_privacy.gnss()}, {"gnssApps", m_privacy.gnssApps()}}},
           {"hotspot", QVariantMap{{"state", m_hotspot.state()}, {"vpn", !m_hotspot.vpn().isEmpty()}, {"clients", m_hotspot.clients()}}},
           {"clock", m_clock}, {"power", m_power}, {"theme", m_theme},
           {"date", QLocale(m_language == "ru" ? QLocale::Russian : QLocale::English).toString(QDate::currentDate(), "ddd d")},
@@ -370,6 +373,5 @@ QVariantMap Shell::panelStatus() const {
 }
 
 void Shell::showNotifications() {
-  presentPage("settings");
-  Q_EMIT notificationSettingsRequested();
+  openSettings("notifications");
 }

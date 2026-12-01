@@ -10,6 +10,7 @@
 
 class KeyLight : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::KeyLight")
   Q_PROPERTY(bool available READ available CONSTANT)
   Q_PROPERTY(int level READ level NOTIFY changed)              // 8…100 %
   Q_PROPERTY(bool autoLevel READ autoLevel NOTIFY changed)     // by the light sensor: lux / 10

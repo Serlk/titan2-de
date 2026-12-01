@@ -12,6 +12,7 @@
 // Events go back to every client: {"event": "peek", "open": true}, power_menu, notifs.
 class TitanLink : public QObject {
   Q_OBJECT
+  Q_CLASSINFO("RemoteObject Type", "FieldSignal::TitanLink")
   Q_PROPERTY(QVariantMap state READ state NOTIFY stateChanged)
   Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
 public:

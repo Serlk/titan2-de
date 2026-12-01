@@ -24,7 +24,9 @@
 #include <QLocale>
 #include <QElapsedTimer>
 #include <QProcess>
+#include <QSettings>
 #include <QTimer>
+#include <QUrl>
 #include <cmath>
 #include <gtk4-session-lock.h>
 #include <gtk/gtk.h>
@@ -50,6 +52,38 @@ void insertDigits(GtkEditable *editable, const char *text, int length, int *posi
   g_signal_handlers_unblock_by_func(editable, reinterpret_cast<gpointer>(insertDigits), nullptr);
 }
 
+// the desktops' own settings (GNOME's, which Phosh shares): the lock screen's clock, date,
+// notifications and picture follow them, as another desktop's lock screen would
+GSettings *desktopSettings(const char *schema) {
+  auto *source = g_settings_schema_source_get_default();
+  if (!source) return nullptr;
+  auto *found = g_settings_schema_source_lookup(source, schema, TRUE);
+  if (!found) return nullptr;
+  auto *settings = g_settings_new_full(found, nullptr, nullptr);
+  g_settings_schema_unref(found);
+  return settings;
+}
+bool settingOn(GSettings *settings, const char *key, bool fallback) {
+  if (!settings) return fallback;
+  GSettingsSchema *schema = nullptr;
+  g_object_get(settings, "settings-schema", &schema, nullptr);
+  const bool has = schema && g_settings_schema_has_key(schema, key);
+  if (schema) g_settings_schema_unref(schema);
+  return has ? bool(g_settings_get_boolean(settings, key)) : fallback;
+}
+QString settingText(GSettings *settings, const char *key) {
+  if (!settings) return {};
+  GSettingsSchema *schema = nullptr;
+  g_object_get(settings, "settings-schema", &schema, nullptr);
+  const bool has = schema && g_settings_schema_has_key(schema, key);
+  if (schema) g_settings_schema_unref(schema);
+  if (!has) return {};
+  char *v = g_settings_get_string(settings, key);
+  const QString out = QString::fromUtf8(v ? v : "");
+  g_free(v);
+  return out;
+}
+
 } // namespace
 
 class Lock : public QObject {
@@ -57,7 +91,7 @@ public:
   GtkSessionLockInstance *lock = gtk_session_lock_instance_new();
   GtkCssProvider *css = gtk_css_provider_new();
   QList<GtkWidget *> clocks, dates, charges;
-  GtkWidget *entry = nullptr, *prompt = nullptr, *status = nullptr, *unlockButton = nullptr;
+  GtkWidget *entry = nullptr, *prompt = nullptr, *status = nullptr;
   Protection cfg = loadProtection();
   QJsonObject appearance;
   QLocalSocket stream;
@@ -77,6 +111,19 @@ public:
   GtkWidget *sosButton = nullptr;
   QTimer sosArmed;
   GtkWidget *answerButton = nullptr, *declineButton = nullptr, *speakerButton = nullptr, *hangupButton = nullptr;
+  // Two stages: idle (the clock, what came, the fingerprint listening — no PIN, no hints) and the
+  // PIN. Any key (after the power button woke the panel) or a swipe up reveals the PIN: the lock
+  // lifts with the finger, the field shows from under it, a few glitch tears at its edge.
+  bool pinStage = false;
+  QString pinInput = "both";                  // keyboard | screen | both (Settings → Security)
+  GtkWidget *idleBox = nullptr, *pinBox = nullptr, *keypad = nullptr, *glitch = nullptr, *overlay = nullptr, *okKey = nullptr;
+  double up = 0, upTarget = 0, lastUp = 0, velocityUp = 0;
+  QElapsedTimer dragClock;
+  QTimer slide, pinIdle;
+  int glitchSeed = 0;
+  GSettings *interfaceSettings = desktopSettings("org.gnome.desktop.interface");
+  GSettings *notificationSettings = desktopSettings("org.gnome.desktop.notifications");
+  GSettings *screensaverSettings = desktopSettings("org.gnome.desktop.screensaver");
   QByteArray buffer;
   bool checking = false;
   int readyFd = -1;
@@ -138,7 +185,7 @@ public:
       while (buffer.contains('\n')) {
         const auto message = QJsonDocument::fromJson(buffer.left(buffer.indexOf('\n')));
         buffer.remove(0, buffer.indexOf('\n') + 1);
-        if (message.isObject() && message.object()["theme"].isObject()) { appearance = message.object(); style(); texts(); }
+        if (message.isObject() && message.object()["theme"].isObject()) { appearance = message.object(); style(); texts(); showStage(); }
       }
     });
     if (!qEnvironmentVariable("FIELD_SIGNAL_CONTROL").isEmpty()) retry.start(0);
@@ -162,7 +209,7 @@ public:
           // the panel on or off (the shell's power state): the fingerprint scans only while on
           if (message.object().contains("screen")) {
             const bool on = message.object()["screen"].toString() != "off";
-            if (on != screenOn) { screenOn = on; texts(); }
+            if (on != screenOn) { screenOn = on; if (!on) toIdle(false); texts(); }
           }
           call = message.object()["call"].toObject(); showCall();
           alarm = message.object()["alarm"].toObject(); showAlarm();
@@ -193,12 +240,20 @@ public:
     fpPulse.setInterval(80);
     connect(&fpPulse, &QTimer::timeout, this, [this] { fpPhase += 0.12; if (fpArea) gtk_widget_queue_draw(fpArea); });
     subscribeLockout();
+    readInput();
+    for (auto *s : {interfaceSettings, notificationSettings, screensaverSettings})
+      if (s) g_signal_connect(s, "changed", G_CALLBACK(+[](GSettings *, const char *, gpointer self) {
+        auto *lock = static_cast<Lock *>(self);
+        lock->texts(); lock->showFeed(); lock->style();
+      }), this);
     style();
   }
   ~Lock() override {
     stopFingerprint();
     if (systemBus && lockoutSubscription) g_dbus_connection_signal_unsubscribe(systemBus, lockoutSubscription);
     if (systemBus) g_object_unref(systemBus);
+    for (auto *s : {interfaceSettings, notificationSettings, screensaverSettings})
+      if (s) { g_signal_handlers_disconnect_by_data(s, this); g_object_unref(s); }
     g_object_unref(lock); g_object_unref(css);
   }
 
@@ -303,12 +358,12 @@ public:
       gtk_box_append(GTK_BOX(box), alarmBox);
       gtk_widget_set_visible(alarmBox, FALSE);
     }
-    if (!entry) {            // the prompt lives on the first monitor
-      // the fingerprint: a drawn mark in the look's colors and its line
+    if (!entry) {            // the idle stage's fingerprint mark and the PIN stage: the first monitor
+      // the fingerprint: a drawn mark in the look's colors; its line only says what went wrong
       auto *fpRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
       gtk_widget_add_css_class(fpRow, "fp-row");
       fpArea = gtk_drawing_area_new();
-      gtk_widget_set_size_request(fpArea, 52, 52);
+      gtk_widget_set_size_request(fpArea, 44, 44);
       gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(fpArea), +[](GtkDrawingArea *, cairo_t *cr, int w, int h, gpointer self) {
         static_cast<Lock *>(self)->drawFingerprint(cr, w, h);
       }, this, nullptr);
@@ -320,53 +375,251 @@ public:
       gtk_box_append(GTK_BOX(fpRow), fpArea);
       gtk_box_append(GTK_BOX(fpRow), fpLabel);
       gtk_box_append(GTK_BOX(box), fpRow);
+      idleBox = box;
+      gtk_widget_set_name(idleBox, "lock-idle");
+      // the PIN stage: the field, the keypad (unless the keyboard alone types), what PAM said, SOS
+      pinBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+      gtk_widget_set_name(pinBox, "lock-pin");
+      gtk_widget_set_valign(pinBox, GTK_ALIGN_END);
       prompt = gtk_label_new(nullptr);
       gtk_widget_add_css_class(prompt, "prompt");
       gtk_label_set_xalign(GTK_LABEL(prompt), 0);
-      gtk_label_set_wrap(GTK_LABEL(prompt), TRUE);
-      gtk_box_append(GTK_BOX(box), prompt);
+      gtk_box_append(GTK_BOX(pinBox), prompt);
       entry = gtk_password_entry_new();
-      gtk_widget_set_visible(entry, cfg.method != "none");
       if (digitsOnly()) {
         gtk_text_set_input_purpose(GTK_TEXT(gtk_editable_get_delegate(GTK_EDITABLE(entry))), GTK_INPUT_PURPOSE_PIN);
         g_signal_connect(gtk_editable_get_delegate(GTK_EDITABLE(entry)), "insert-text", G_CALLBACK(insertDigits), nullptr);
       }
       g_signal_connect(entry, "activate", G_CALLBACK(+[](GtkPasswordEntry *, gpointer self) { static_cast<Lock *>(self)->submit(); }), this);
-      gtk_box_append(GTK_BOX(box), entry);
-      unlockButton = gtk_button_new();
-      g_signal_connect(unlockButton, "clicked", G_CALLBACK(+[](GtkButton *, gpointer self) { static_cast<Lock *>(self)->submit(); }), this);
-      gtk_box_append(GTK_BOX(box), unlockButton);
+      g_signal_connect(entry, "changed", G_CALLBACK(+[](GtkEditable *, gpointer self) { static_cast<Lock *>(self)->pinIdle.start(); }), this);
+      gtk_box_append(GTK_BOX(pinBox), entry);
       status = gtk_label_new(nullptr);
       gtk_widget_add_css_class(status, "status");
       gtk_label_set_xalign(GTK_LABEL(status), 0);
       gtk_label_set_wrap(GTK_LABEL(status), TRUE);
-      gtk_box_append(GTK_BOX(box), status);
+      gtk_box_append(GTK_BOX(pinBox), status);
+      keypad = gtk_grid_new();
+      gtk_grid_set_row_homogeneous(GTK_GRID(keypad), TRUE);
+      gtk_grid_set_column_homogeneous(GTK_GRID(keypad), TRUE);
+      gtk_grid_set_row_spacing(GTK_GRID(keypad), 6);
+      gtk_grid_set_column_spacing(GTK_GRID(keypad), 6);
+      const char *keys[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "✓"};
+      for (int k = 0; k < 12; ++k) {
+        auto *key = gtk_button_new_with_label(keys[k]);
+        gtk_widget_add_css_class(key, "key");
+        gtk_widget_set_focusable(key, FALSE);
+        g_object_set_data(G_OBJECT(key), "key", const_cast<char *>(keys[k]));
+        g_signal_connect(key, "clicked", G_CALLBACK(+[](GtkButton *b, gpointer self) {
+          static_cast<Lock *>(self)->keypadPressed(static_cast<const char *>(g_object_get_data(G_OBJECT(b), "key")));
+        }), this);
+        if (k == 11) okKey = key;
+        gtk_grid_attach(GTK_GRID(keypad), key, k % 3, k / 3, 1, 1);
+      }
+      gtk_box_append(GTK_BOX(pinBox), keypad);
+      auto *bottom = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+      gtk_box_set_homogeneous(GTK_BOX(bottom), TRUE);
+      auto *back = gtk_button_new_with_label("↓");
+      gtk_widget_add_css_class(back, "quiet");
+      gtk_widget_set_focusable(back, FALSE);
+      g_signal_connect(back, "clicked", G_CALLBACK(+[](GtkButton *, gpointer self) { static_cast<Lock *>(self)->toIdle(true); }), this);
       sosButton = gtk_button_new();
       gtk_widget_add_css_class(sosButton, "sos");
+      gtk_widget_set_focusable(sosButton, FALSE);
       g_signal_connect(sosButton, "clicked", G_CALLBACK(+[](GtkButton *, gpointer self) { static_cast<Lock *>(self)->sos(); }), this);
-      gtk_box_append(GTK_BOX(box), sosButton);
-      // No protection: swipe up (touch) as well as Enter or the button
-      auto *swipe = gtk_gesture_swipe_new();
-      g_signal_connect(swipe, "swipe", G_CALLBACK(+[](GtkGestureSwipe *, double, double vy, gpointer self) {
+      gtk_box_append(GTK_BOX(bottom), back);
+      gtk_box_append(GTK_BOX(bottom), sosButton);
+      gtk_box_append(GTK_BOX(pinBox), bottom);
+      // the lock lifts over the PIN stage: idle on top (moved by get-child-position), the tears over all
+      glitch = gtk_drawing_area_new();
+      gtk_widget_set_can_target(glitch, FALSE);
+      gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(glitch), +[](GtkDrawingArea *, cairo_t *cr, int w, int h, gpointer self) {
+        static_cast<Lock *>(self)->drawGlitch(cr, w, h);
+      }, this, nullptr);
+      overlay = gtk_overlay_new();
+      gtk_overlay_set_child(GTK_OVERLAY(overlay), pinBox);
+      gtk_overlay_add_overlay(GTK_OVERLAY(overlay), idleBox);
+      gtk_overlay_add_overlay(GTK_OVERLAY(overlay), glitch);
+      g_signal_connect(overlay, "get-child-position", G_CALLBACK(+[](GtkOverlay *o, GtkWidget *child, GdkRectangle *a, gpointer self) -> gboolean {
         auto *lock = static_cast<Lock *>(self);
-        if (vy < -600 && lock->cfg.method == "none") lock->submit();
+        a->x = 0;
+        a->width = gtk_widget_get_width(GTK_WIDGET(o));
+        a->height = gtk_widget_get_height(GTK_WIDGET(o));
+        a->y = child == lock->idleBox ? -int(std::lround(lock->up)) : 0;
+        return TRUE;
       }), this);
-      gtk_widget_add_controller(window, GTK_EVENT_CONTROLLER(swipe));
-      auto *keys = gtk_event_controller_key_new();
-      g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey *, guint key, guint, GdkModifierType, gpointer self) -> gboolean {
+      // the swipe: up lifts the lock (the PIN), down on the PIN stage puts it back
+      auto *drag = gtk_gesture_drag_new();
+      g_signal_connect(drag, "drag-begin", G_CALLBACK(+[](GtkGestureDrag *, double, double, gpointer self) {
         auto *lock = static_cast<Lock *>(self);
-        if (lock->cfg.method == "none" && (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter || key == GDK_KEY_space)) {
-          lock->submit();
-          return TRUE;
-        }
-        return FALSE;
+        lock->slide.stop();
+        lock->lastUp = lock->up;
+        lock->velocityUp = 0;
+        lock->dragClock.start();
       }), this);
-      gtk_widget_add_controller(window, keys);
+      g_signal_connect(drag, "drag-update", G_CALLBACK(+[](GtkGestureDrag *, double, double dy, gpointer self) {
+        static_cast<Lock *>(self)->dragged(-dy);
+      }), this);
+      g_signal_connect(drag, "drag-end", G_CALLBACK(+[](GtkGestureDrag *, double, double dy, gpointer self) {
+        static_cast<Lock *>(self)->released(-dy);
+      }), this);
+      gtk_widget_add_controller(window, GTK_EVENT_CONTROLLER(drag));
+      // keys: any key on the idle stage brings the PIN (typing its first digit when the keys type)
+      auto *keysController = gtk_event_controller_key_new();
+      gtk_event_controller_set_propagation_phase(keysController, GTK_PHASE_CAPTURE);
+      g_signal_connect(keysController, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey *, guint key, guint, GdkModifierType, gpointer self) -> gboolean {
+        return static_cast<Lock *>(self)->keyPressed(key);
+      }), this);
+      gtk_widget_add_controller(window, keysController);
+      slide.setInterval(16);
+      connect(&slide, &QTimer::timeout, this, [this] { slideStep(); });
+      pinIdle.setSingleShot(true);
+      pinIdle.setInterval(30000);
+      connect(&pinIdle, &QTimer::timeout, this, [this] { if (!checking) toIdle(true); });
+      box = overlay;
+      showStage();
     }
     gtk_window_set_child(GTK_WINDOW(window), box);
     gtk_session_lock_instance_assign_window_to_monitor(lock, GTK_WINDOW(window), monitor);
     texts();
-    if (entry && gtk_widget_get_visible(entry)) gtk_widget_grab_focus(entry);
+    if (entry && pinStage) gtk_widget_grab_focus(entry);
+  }
+
+  // ---------------------------------------------------------------- the two stages
+  bool motion() const { return !appearance.contains("motion") || appearance["motion"].toBool(); }
+  bool quiet() const { const auto i = appearance["intensity"].toString(); return i == "calm" || i == "nightops"; }
+  double stageHeight() const { return overlay ? std::max(1, gtk_widget_get_height(overlay)) : 1; }
+  void readInput() {
+    QSettings settings("FieldSignal", "Prototype");
+    pinInput = lockproto::pinInputMode(settings.value("lock/pinInput").toString());
+  }
+  // what each stage shows; the keypad only when the screen types
+  void showStage() {
+    if (!overlay) return;
+    const bool protectedLock = cfg.method != "none";
+    gtk_widget_set_visible(idleBox, !pinStage || up < stageHeight());
+    gtk_widget_set_visible(pinBox, protectedLock && (pinStage || up > 0));
+    gtk_widget_set_visible(keypad, lockproto::keypadShown(pinInput) && digitsOnly());
+    gtk_widget_set_focusable(entry, lockproto::keysType(pinInput) || !digitsOnly());
+    const double progress = lockproto::swipeProgress(up, stageHeight());
+    gtk_widget_set_opacity(idleBox, pinStage ? 0 : 1.0 - 0.8 * progress);
+    gtk_widget_set_opacity(pinBox, pinStage ? 1 : progress);
+    gtk_widget_set_visible(glitch, !pinStage && up > 0 && motion());
+    gtk_widget_queue_allocate(overlay);
+    if (glitch) gtk_widget_queue_draw(glitch);
+  }
+  void dragged(double lifted) {
+    if (checking) return;
+    if (pinStage) return;                                   // the PIN stage: a swipe down only (released)
+    up = std::max(0.0, lifted);
+    if (dragClock.isValid() && dragClock.elapsed() > 0) {
+      velocityUp = (up - lastUp) * 1000.0 / std::max<qint64>(1, dragClock.restart());
+      lastUp = up;
+    }
+    ++glitchSeed;
+    showStage();
+  }
+  void released(double lifted) {
+    if (pinStage) { if (lifted < -stageHeight() * 0.18) toIdle(true); return; }
+    if (lockproto::swipeReveals(std::max(0.0, lifted), stageHeight(), velocityUp)) revealPin(true);
+    else slideTo(0);
+  }
+  void slideTo(double target) {
+    upTarget = target;
+    if (!motion()) { up = target; slideDone(); return; }
+    slide.start();
+  }
+  void slideStep() {
+    up += (upTarget - up) * 0.32;
+    ++glitchSeed;
+    if (std::abs(upTarget - up) < 1.5) { up = upTarget; slide.stop(); slideDone(); return; }
+    showStage();
+  }
+  void slideDone() {
+    if (up >= stageHeight() - 1 && !pinStage) {
+      if (cfg.method == "none") { unlock(); return; }
+      pinStage = true;
+      if (lockproto::keysType(pinInput) || !digitsOnly()) gtk_widget_grab_focus(entry);
+      pinIdle.start();
+    }
+    showStage();
+    texts();
+  }
+  // the PIN, from a swipe (animated) or a key (at once, the key may be its first digit)
+  void revealPin(bool animated) {
+    if (pinStage) return;
+    readInput();
+    pinLine.clear();
+    if (animated) { slideTo(stageHeight()); return; }
+    up = stageHeight();
+    slideDone();
+  }
+  void toIdle(bool animated) {
+    pinIdle.stop();
+    if (entry) gtk_editable_set_text(GTK_EDITABLE(entry), "");
+    if (!pinStage && up == 0) return;
+    pinStage = false;
+    if (animated && motion()) { up = stageHeight(); showStage(); slideTo(0); }
+    else { up = 0; showStage(); }
+    texts();
+  }
+  gboolean keyPressed(guint key) {
+    if (cfg.method == "none") {
+      // nothing to type: any key opens, as a swipe does
+      if (key == GDK_KEY_Escape) return FALSE;
+      submit();
+      return TRUE;
+    }
+    if (!pinStage) {
+      revealPin(false);
+      // the key that woke it is the PIN's first digit when the keys type
+      const gunichar c = gdk_keyval_to_unicode(key);
+      if (lockproto::keysType(pinInput) || !digitsOnly()) {
+        const char d = digitsOnly() ? titanDigit(c) : char(0);
+        if (d) { int at = -1; gtk_editable_insert_text(GTK_EDITABLE(entry), &d, 1, &at); gtk_editable_set_position(GTK_EDITABLE(entry), -1); }
+        else if (!digitsOnly() && g_unichar_isprint(c)) {
+          char utf8[8] = {};
+          const int n = g_unichar_to_utf8(c, utf8);
+          int at = -1;
+          gtk_editable_insert_text(GTK_EDITABLE(entry), utf8, n, &at);
+          gtk_editable_set_position(GTK_EDITABLE(entry), -1);
+        }
+      }
+      return TRUE;
+    }
+    pinIdle.start();
+    if (key == GDK_KEY_Escape) { toIdle(true); return TRUE; }
+    // the screen alone types: the keys do not (but Enter still checks what the keypad typed)
+    if (!lockproto::keysType(pinInput) && digitsOnly()) {
+      if (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter) submit();
+      if (key == GDK_KEY_BackSpace) keypadPressed("⌫");
+      return TRUE;
+    }
+    return FALSE;
+  }
+  void keypadPressed(const char *key) {
+    if (checking || !entry) return;
+    pinIdle.start();
+    if (!strcmp(key, "✓")) { submit(); return; }
+    const QString text = QString::fromUtf8(gtk_editable_get_text(GTK_EDITABLE(entry)));
+    if (!strcmp(key, "⌫")) { gtk_editable_set_text(GTK_EDITABLE(entry), text.left(std::max<qsizetype>(0, text.size() - 1)).toUtf8().constData()); return; }
+    if (text.size() >= 16) return;
+    int at = -1;
+    gtk_editable_insert_text(GTK_EDITABLE(entry), key, -1, &at);
+  }
+  // a few torn bands in the accent, at the lifting edge and here and there — not more
+  void drawGlitch(cairo_t *cr, int w, int h) {
+    GdkRGBA accent;
+    if (!gdk_rgba_parse(&accent, appearance["theme"].toObject()["accent"].toString("#c1e77b").toUtf8().constData())) gdk_rgba_parse(&accent, "#c1e77b");
+    const double progress = lockproto::swipeProgress(up, h);
+    for (const auto &band : lockproto::glitchBands(progress, glitchSeed, w, h - up, motion(), quiet())) {
+      cairo_set_source_rgba(cr, accent.red, accent.green, accent.blue, band.alpha);
+      cairo_rectangle(cr, band.shift, band.y, w, band.height);
+      cairo_fill(cr);
+    }
+    // the edge the lock lifts by: a scanline
+    cairo_set_source_rgba(cr, accent.red, accent.green, accent.blue, std::min(0.55, 0.15 + progress * 0.4));
+    cairo_rectangle(cr, 0, h - up - 1, w, quiet() ? 1 : 2);
+    cairo_fill(cr);
   }
 
   void locked() {
@@ -641,6 +894,8 @@ public:
       gtk_button_set_label(GTK_BUTTON(mediaPlay), media["playing"].toBool() ? "⏸" : "▶");
     }
     while (auto *child = gtk_widget_get_first_child(feed)) gtk_box_remove(GTK_BOX(feed), child);
+    // notifications on the lock screen at all: the desktops' own switch
+    if (!settingOn(notificationSettings, "show-in-lock-screen", true)) return;
     auto line = [](const QString &text, const char *cls) {
       auto *l = gtk_label_new(text.toUtf8().constData());
       gtk_widget_add_css_class(l, cls);
@@ -712,8 +967,17 @@ public:
     sosText();
     const auto now = QDateTime::currentDateTime();
     const QLocale locale(russian() ? QLocale::Russian : QLocale::English);
-    for (auto *l : clocks) gtk_label_set_text(GTK_LABEL(l), now.toString("HH:mm").toUtf8().constData());
-    for (auto *l : dates) gtk_label_set_text(GTK_LABEL(l), locale.toString(now.date(), "dddd · d MMMM").toUpper().toUtf8().constData());
+    // the desktops' clock settings: 24/12 hours, the date, the day of the week
+    const bool clock24 = settingText(interfaceSettings, "clock-format") != "12h";
+    const bool showDate = settingOn(interfaceSettings, "clock-show-date", true);
+    const bool showWeekday = settingOn(interfaceSettings, "clock-show-weekday", true);
+    const auto clockText = clock24 ? now.toString("HH:mm") : locale.toString(now.time(), "h:mm AP");
+    for (auto *l : clocks) gtk_label_set_text(GTK_LABEL(l), clockText.toUtf8().constData());
+    for (auto *l : dates) {
+      gtk_widget_set_visible(l, showDate || showWeekday);
+      const QString format = showDate && showWeekday ? "dddd · d MMMM" : showDate ? "d MMMM" : "dddd";
+      gtk_label_set_text(GTK_LABEL(l), locale.toString(now.date(), format).toUpper().toUtf8().constData());
+    }
     const auto battery = appearance["battery"].toObject();
     const bool charging = battery["charging"].toBool() && battery["level"].toInt(-1) >= 0;
     const auto chargeText = (QStringLiteral("⚡ ") + tr("CHARGING", "ЗАРЯДКА") + QStringLiteral(" · %1%").arg(battery["level"].toInt())).toUtf8();
@@ -722,26 +986,24 @@ public:
       if (charging) gtk_label_set_text(GTK_LABEL(l), chargeText.constData());
     }
     if (!prompt) return;
-    const QString ask = digitsOnly()                   ? tr("Enter PIN · W E R / S D F / X C V = 1–9, Q = 0", "Введите PIN · W E R / S D F / X C V = 1–9, Q = 0")
-                        : cfg.legacyPin                  ? tr("Enter the account password (set the PIN again in Settings)",
-                                                              "Введите пароль учётной записи (PIN нужно задать заново в настройках)")
-                        : cfg.method == "password"       ? tr("Enter the account password", "Введите пароль учётной записи")
-                                                         : tr("Swipe up or press Enter", "Смахните вверх или нажмите ↵");
+    // the PIN stage's title only: no hints on the lock screen
+    const QString ask = digitsOnly() ? QStringLiteral("PIN")
+                        : cfg.legacyPin ? tr("Account password (set the PIN again in Settings)", "Пароль учётной записи (PIN нужно задать заново в настройках)")
+                                        : tr("Password", "Пароль");
     gtk_label_set_text(GTK_LABEL(prompt), ask.toUtf8().constData());
-    gtk_button_set_label(GTK_BUTTON(unlockButton), tr("UNLOCK", "РАЗБЛОКИРОВАТЬ").toUtf8().constData());
     QString line;
     if (cfg.method != "none" && authService().isEmpty()) line = tr("No PAM service to check it", "Нет службы PAM для проверки");
     else if (checking) line = tr("Checking…", "Проверка…");
     else line = pinLine;
     gtk_label_set_text(GTK_LABEL(status), pamText(line, russian()).toUtf8().constData());
-    gtk_widget_set_sensitive(unlockButton, !checking && !pinPause.isActive());
+    if (okKey) gtk_widget_set_sensitive(okKey, !checking && !pinPause.isActive());
     if (fpLabel) {
       QString fpText = fpLine;
       if (fp == Fp::Paused)
         fpText = tr("Too many attempts. Fingerprint again in %1 s", "Слишком много попыток. Отпечаток снова через %1 с")
                      .arg(std::max<qint64>(0, fpPausedUntil - QDateTime::currentSecsSinceEpoch()));
       else if (fp == Fp::NeedsPin) fpText = tr("Enter the PIN to use the fingerprint again", "Введите PIN, чтобы снова пользоваться отпечатком");
-      else if (!screenOn) fpText.clear();
+      else if (!screenOn || fp != Fp::Failed) fpText.clear();     // no hints: only what went wrong
       gtk_label_set_text(GTK_LABEL(fpLabel), fpText.toUtf8().constData());
       if (fpArea) gtk_widget_queue_draw(fpArea);
     }
@@ -787,12 +1049,25 @@ public:
       "#field-lock .note-title { font-weight: bold; font-size: 15px; }"
       "#field-lock .note-body { color: %4; font-size: 13px; }"
       "#field-lock button.sos { background: transparent; border: 1px solid %8; padding: 6px; }"
-      "#field-lock button.sos label { color: %8; font-size: 12px; letter-spacing: 1px; }")
+      "#field-lock button.sos label { color: %8; font-size: 12px; letter-spacing: 1px; }"
+      "#field-lock #lock-pin { padding-bottom: 6px; }"
+      "#field-lock #lock-pin .prompt { font-family: %6; font-size: 18px; letter-spacing: 3px; color: %4; }"
+      "#field-lock button.key { background: %9; border: 1px solid %5; min-height: 56px; padding: 0; }"
+      "#field-lock button.key label { color: %2; font-family: %6; font-size: 24px; font-weight: normal; }"
+      "#field-lock button.key:active { background: %3; }"
+      "#field-lock button.key:active label { color: %1; }"
+      "#field-lock button.quiet { background: transparent; border: 1px solid %5; padding: 6px; }"
+      "#field-lock button.quiet label { color: %4; }")
       .arg(color("bg", "#080c07"), color("ink", "#e1e9cd"), color("accent", "#c1e77b"), color("muted", "#a6b293"), color("line", "#53643a"))
       .arg(mono, body, color("danger", "#f19c81"), color("surface", "#161e10"));
     // the look's wallpaper (already treated in its palette by the shell): behind the card
     QString extra;
-    const auto wallpaper = appearance["wallpaper"].toString();
+    // a picture of its own for the lock screen (the desktops' setting), else the look's wallpaper
+    GVariant *set = screensaverSettings && !settingText(screensaverSettings, "picture-uri").isEmpty()
+                        ? g_settings_get_user_value(screensaverSettings, "picture-uri") : nullptr;
+    if (set) g_variant_unref(set);
+    const auto ownPath = lockproto::ownLockPicture(settingText(screensaverSettings, "picture-uri"), set != nullptr);
+    const auto wallpaper = !ownPath.isEmpty() ? ownPath : appearance["wallpaper"].toString();
     if (wallpaper.startsWith('/') && QFileInfo(wallpaper).isFile() && !wallpaper.contains('"') && !wallpaper.contains('\\'))
       extra = QString("#field-lock { background-color: %2; background-image: linear-gradient(alpha(%2, 0.45), alpha(%2, 0.45)), url(\"file://%1\");"
                       " background-size: cover; background-position: center; }")
